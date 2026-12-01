@@ -1,0 +1,48 @@
+{
+  "name": "jt-sync",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/connecta-ag/jt-sync",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/connecta-ag/jt-sync.git"
+  },
+  "bugs": {
+    "url": "https://github.com/connecta-ag/jt-sync/issues"
+  },
+  "type": "module",
+  "packageManager": "pnpm@12.11.2",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "sync": "tsx apps/sync/cli.ts",
+    "sync:test": "tsx --test apps/sync/test/*.test.ts",
+    "sync:build": "tsx apps/sync/build.ts",
+    "ui:dev": "tsx apps/ui/dev.ts",
+    "ui:build": "tsx apps/ui/build.ts",
+    "ui:test": "tsx apps/ui/build.ts && tsx --test apps/ui/test/*.test.ts",
+    "build": "pnpm sync:build && pnpm ui:build",
+    "start": "node dist/ui/server.mjs",
+    "typecheck": "tsc --noEmit",
+    "verify:hygiene": "node scripts/check-oss-hygiene.mjs",
+    "test": "pnpm verify:hygiene && pnpm typecheck && pnpm sync:test && pnpm ui:test"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "5.108.4",
+    "lucide-react": "1.84.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "tailwindcss": "4.3.5",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vite": "8.3.4"
+  }
+}

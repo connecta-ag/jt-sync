@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-labelledby="t-jts-signet d-jts-signet">
+  <title id="t-jts-signet">JT Sync</title>
+  <desc id="d-jts-signet">JT Sync icon: a soft diamond holding a two-part loop around a blue dot.</desc>
+  <g transform="scale(0.74)"><path fill="#0F172A" d="M43.431 86.722c-8.639.352-17.975-7.794-26.827-16.422C8.029 61.39-.063 51.997.205 43.367c-.268-8.63 7.824-18.023 16.399-26.933C25.456 7.804 34.792-.341 43.43.01h.094c8.64-.352 17.975 7.794 26.827 16.422 8.576 8.91 16.667 18.303 16.399 26.932.268 8.63-7.823 18.024-16.399 26.934-8.851 8.63-18.188 16.774-26.827 16.423h-.094z"/><path fill="#FFFFFF" d="M68.09 32.37A27 27 0 0 0 16.43 43.37H24.93A18.5 18.5 0 0 1 58.3 32.37Z"/><path fill="#FFFFFF" transform="rotate(180 43.43 43.37)" d="M68.09 32.37A27 27 0 0 0 16.43 43.37H24.93A18.5 18.5 0 0 1 58.3 32.37Z"/><circle fill="#33A7E0" cx="43.43" cy="43.37" r="10.5"/></g>
+</svg>

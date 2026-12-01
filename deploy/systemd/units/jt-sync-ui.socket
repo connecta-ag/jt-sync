@@ -1,0 +1,16 @@
+# Managed by jt-sync-engine install.sh
+[Unit]
+Description=jt-sync-ui: socket of the JT Sync web UI (the reverse proxy connects to it)
+
+[Socket]
+ListenStream=/run/jt-sync-ui/api.sock
+SocketUser=jt-sync-engine
+# The group of the reverse proxy (install.sh --socket-group): www-data on Debian/Ubuntu, nginx on RHEL/Fedora.
+# Every member can reach the UI and name any operator in proxy mode, so add nothing else to it.
+SocketGroup=__SOCKET_GROUP__
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

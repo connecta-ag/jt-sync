@@ -1,0 +1,233 @@
+{
+  "flow": "demo-flow",
+  "titleSeparator": " ⁃ ",
+  "jira": {
+    "site": "https://example.atlassian.net",
+    "projectKey": "DEMO",
+    "projectId": "20001",
+    "issueType": {
+      "id": "10000",
+      "name": "Task"
+    },
+    "credentialsFile": "~/.config/jt-sync/demo-flow/jira.env"
+  },
+  "trello": {
+    "defaultListId": "0000000000000000000000a7",
+    "boardShortLink": "AbCd1234",
+    "boardId": "000000000000000000000001",
+    "lists": [
+      {
+        "id": "0000000000000000000000a1",
+        "name": "Backlog",
+        "closed": false
+      },
+      {
+        "id": "0000000000000000000000a2",
+        "name": "To Do",
+        "closed": false
+      },
+      {
+        "id": "0000000000000000000000a3",
+        "name": "Doing",
+        "closed": false
+      },
+      {
+        "id": "0000000000000000000000a4",
+        "name": "!!!!!!!!!! Blocked !!!!!!!!!!",
+        "closed": false
+      },
+      {
+        "id": "0000000000000000000000a5",
+        "name": "In Review",
+        "closed": false
+      },
+      {
+        "id": "0000000000000000000000a6",
+        "name": "Done",
+        "closed": false
+      },
+      {
+        "id": "0000000000000000000000a7",
+        "name": "Sync Test",
+        "closed": false
+      }
+    ],
+    "listsResolvedAt": "2026-01-05T11:01:09.095Z",
+    "credentialsFile": "~/.config/jt-sync/demo-flow/trello.env"
+  },
+  "status": {
+    "resolvedAt": "2026-01-05T15:30:00.000Z",
+    "doneStatusId": "10001",
+    "statusNames": {
+      "10100": "Backlog",
+      "10101": "Selected for Development",
+      "10000": "To Do",
+      "3": "In Progress",
+      "10506": "Doing",
+      "10102": "In Review",
+      "10001": "Done"
+    },
+    "lists": [
+      {
+        "listId": "0000000000000000000000a1",
+        "name": "Backlog",
+        "statusIds": [
+          "10100"
+        ],
+        "defaultStatusId": "10100"
+      },
+      {
+        "listId": "0000000000000000000000a2",
+        "name": "To Do",
+        "statusIds": [
+          "10000",
+          "10101"
+        ],
+        "defaultStatusId": "10000"
+      },
+      {
+        "listId": "0000000000000000000000a3",
+        "name": "Doing",
+        "statusIds": [
+          "10506",
+          "3"
+        ],
+        "defaultStatusId": "10506"
+      },
+      {
+        "listId": "0000000000000000000000a5",
+        "name": "In Review",
+        "statusIds": [
+          "10102"
+        ],
+        "defaultStatusId": "10102"
+      },
+      {
+        "listId": "0000000000000000000000a6",
+        "name": "Done",
+        "statusIds": [
+          "10001"
+        ],
+        "defaultStatusId": "10001"
+      },
+      {
+        "listId": "0000000000000000000000a7",
+        "name": "Sync Test",
+        "statusIds": [
+          "10100"
+        ],
+        "defaultStatusId": "10100"
+      }
+    ]
+  },
+  "allowlist": {
+    "boardIds": [
+      "000000000000000000000001"
+    ],
+    "projectIds": [
+      "20001"
+    ]
+  },
+  "pollIntervalMs": 30000,
+  "stateFile": "~/.local/state/jt-sync/demo-flow.sqlite",
+  "dryRun": false,
+  "users": [
+    {
+      "trelloMemberId": "0000000000000000000000b1",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-0000000000b1",
+      "displayName": "Carol Example",
+      "confirmed": true
+    },
+    {
+      "trelloMemberId": "0000000000000000000000b2",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-0000000000b2",
+      "displayName": "Zoë Example",
+      "confirmed": true
+    },
+    {
+      "trelloMemberId": "0000000000000000000000b3",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-0000000000b3",
+      "displayName": "Dave Example",
+      "confirmed": true
+    },
+    {
+      "trelloMemberId": "0000000000000000000000b4",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-0000000000b4",
+      "displayName": "Erin Example",
+      "confirmed": true
+    },
+    {
+      "trelloMemberId": "0000000000000000000000b5",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-0000000000b5",
+      "displayName": "Frank Example",
+      "confirmed": true
+    },
+    {
+      "trelloMemberId": "0000000000000000000000b6",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-0000000000b6",
+      "displayName": "Grace ExamplE",
+      "confirmed": true
+    },
+    {
+      "trelloMemberId": "0000000000000000000000b7",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-0000000000b7",
+      "displayName": "Heidi Example",
+      "confirmed": true
+    },
+    {
+      "trelloMemberId": "0000000000000000000000b8",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-0000000000b8",
+      "displayName": "Ivan Straße",
+      "confirmed": true
+    },
+    {
+      "trelloMemberId": "0000000000000000000000b9",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-0000000000b9",
+      "displayName": "Trello",
+      "confirmed": false
+    },
+    {
+      "trelloMemberId": "0000000000000000000000ba",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-0000000000ba",
+      "displayName": "Alice Example",
+      "confirmed": true
+    }
+  ],
+  "labels": {
+    "map": [],
+    "createMissingBoardLabels": false
+  },
+  "due": {
+    "timeZone": "Europe/Berlin",
+    "time": "17:00"
+  },
+  "customFields": [
+    {
+      "trelloFieldId": "0000000000000000000000f1",
+      "trelloType": "list",
+      "jiraFieldId": "priority",
+      "jiraSchema": {
+        "type": "priority",
+        "system": "priority"
+      },
+      "direction": "both",
+      "optionMap": {
+        "0000000000000000000000f2": "2",
+        "0000000000000000000000f3": "3",
+        "0000000000000000000000f4": "4"
+      },
+      "jiraClearable": false
+    }
+  ],
+  "footerFields": [
+    {
+      "trelloFieldId": "0000000000000000000000e1"
+    },
+    {
+      "trelloFieldId": "0000000000000000000000e2"
+    },
+    {
+      "trelloFieldId": "0000000000000000000000e3"
+    }
+  ]
+}

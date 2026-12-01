@@ -1,0 +1,91 @@
+{
+  "draft": true,
+  "draftNote": "Proposals from adopt-plan, not yet confirmed. loadConfig refuses this file; only adopt-plan and the dry run of adopt-apply read it. The allowlists stay empty until the flow is approved.",
+  "flow": "acme",
+  "titleSeparator": " ⁃ ",
+  "jira": {
+    "site": "https://example.atlassian.net",
+    "projectKey": "ACME",
+    "projectId": "20002",
+    "credentialsFile": "~/.config/jt-sync/acme/jira.env",
+    "issueType": {
+      "id": "10000",
+      "name": "Task"
+    }
+  },
+  "trello": {
+    "defaultListId": "0000000000000000000000c2",
+    "boardShortLink": "EfGh5678",
+    "boardId": "000000000000000000000003",
+    "lists": [
+      {
+        "id": "0000000000000000000000c1",
+        "name": "Planning",
+        "closed": false
+      },
+      {
+        "id": "0000000000000000000000c2",
+        "name": "Backlog",
+        "closed": false
+      },
+      {
+        "id": "0000000000000000000000c3",
+        "name": "Done",
+        "closed": false
+      }
+    ],
+    "listsResolvedAt": "2026-01-06T11:22:26.630Z",
+    "credentialsFile": "~/.config/jt-sync/acme/trello.env"
+  },
+  "status": {
+    "resolvedAt": "2026-01-06T11:22:26.630Z",
+    "doneStatusId": "10001",
+    "statusNames": {
+      "10001": "Done",
+      "10100": "Backlog"
+    },
+    "lists": [
+      {
+        "listId": "0000000000000000000000c3",
+        "name": "Done",
+        "statusIds": [
+          "10001"
+        ],
+        "defaultStatusId": "10001"
+      },
+      {
+        "listId": "0000000000000000000000c2",
+        "name": "Backlog",
+        "statusIds": [
+          "10100"
+        ],
+        "defaultStatusId": "10100"
+      }
+    ]
+  },
+  "allowlist": {
+    "boardIds": [],
+    "projectIds": []
+  },
+  "pollIntervalMs": 30000,
+  "stateFile": "~/.local/state/jt-sync/acme.sqlite",
+  "dryRun": true,
+  "users": [
+    {
+      "trelloMemberId": "0000000000000000000000ba",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-0000000000ba",
+      "displayName": "Alice Example",
+      "confirmed": true
+    }
+  ],
+  "labels": {
+    "map": [],
+    "createMissingBoardLabels": false
+  },
+  "due": {
+    "timeZone": "UTC",
+    "time": "17:00"
+  },
+  "customFields": [],
+  "footerFields": []
+}

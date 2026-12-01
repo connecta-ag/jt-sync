@@ -1,0 +1,106 @@
+{
+  "flow": "demo",
+  "jira": {
+    "site": "https://example.atlassian.net",
+    "projectKey": "DEMO",
+    "projectId": "10000",
+    "issueType": { "id": "10001", "name": "Task" },
+    "credentialsFile": "~/.local/share/jt-sync/config/flows/demo/jira.env"
+  },
+  "trello": {
+    "boardShortLink": "DemoBrd1",
+    "boardId": "aaaaaaaaaaaaaaaaaaaa0001",
+    "lists": [
+      { "id": "bbbbbbbbbbbbbbbbbbbb0001", "name": "Backlog", "closed": false },
+      { "id": "bbbbbbbbbbbbbbbbbbbb0002", "name": "In Progress", "closed": false },
+      { "id": "bbbbbbbbbbbbbbbbbbbb0003", "name": "Review", "closed": false },
+      { "id": "bbbbbbbbbbbbbbbbbbbb0004", "name": "Done", "closed": false }
+    ],
+    "listsResolvedAt": "2026-01-15T09:00:00.000Z",
+    "defaultListId": "bbbbbbbbbbbbbbbbbbbb0001",
+    "credentialsFile": "~/.local/share/jt-sync/config/flows/demo/trello.env"
+  },
+  "status": {
+    "resolvedAt": "2026-01-15T09:00:00.000Z",
+    "doneStatusId": "10004",
+    "statusNames": {
+      "10001": "To Do",
+      "10002": "In Progress",
+      "10003": "In Review",
+      "10004": "Done"
+    },
+    "lists": [
+      { "listId": "bbbbbbbbbbbbbbbbbbbb0001", "name": "Backlog", "statusIds": ["10001"], "defaultStatusId": "10001" },
+      { "listId": "bbbbbbbbbbbbbbbbbbbb0002", "name": "In Progress", "statusIds": ["10002"], "defaultStatusId": "10002" },
+      { "listId": "bbbbbbbbbbbbbbbbbbbb0003", "name": "Review", "statusIds": ["10003"], "defaultStatusId": "10003" },
+      { "listId": "bbbbbbbbbbbbbbbbbbbb0004", "name": "Done", "statusIds": ["10004"], "defaultStatusId": "10004" }
+    ]
+  },
+  "allowlist": {
+    "boardIds": ["aaaaaaaaaaaaaaaaaaaa0001"],
+    "projectIds": ["10000"]
+  },
+  "users": [
+    {
+      "trelloMemberId": "cccccccccccccccccccc0001",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-000000000001",
+      "displayName": "Alex Example",
+      "confirmed": true
+    },
+    {
+      "trelloMemberId": "cccccccccccccccccccc0002",
+      "jiraAccountId": "712020:00000000-0000-4000-8000-000000000002",
+      "displayName": "Sam Sample",
+      "confirmed": false
+    }
+  ],
+  "labels": {
+    "map": [
+      { "trello": "Bug", "jira": "bug" },
+      { "trello": "Needs Design", "jira": "needs-design" }
+    ],
+    "createMissingBoardLabels": false
+  },
+  "due": {
+    "timeZone": "Europe/Berlin",
+    "time": "17:00"
+  },
+  "customFields": [
+    {
+      "trelloFieldId": "dddddddddddddddddddd0001",
+      "jiraFieldId": "customfield_10050",
+      "trelloType": "text",
+      "jiraSchema": { "type": "string", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:textfield" },
+      "direction": "both"
+    },
+    {
+      "trelloFieldId": "dddddddddddddddddddd0002",
+      "jiraFieldId": "priority",
+      "trelloType": "list",
+      "jiraSchema": { "type": "priority", "system": "priority" },
+      "direction": "both",
+      "optionMap": {
+        "eeeeeeeeeeeeeeeeeeee0001": "High",
+        "eeeeeeeeeeeeeeeeeeee0002": "Medium",
+        "eeeeeeeeeeeeeeeeeeee0003": "Low"
+      }
+    }
+  ],
+  "footerFields": [
+    { "trelloFieldId": "dddddddddddddddddddd0003", "label": "Customer" }
+  ],
+  "footer": {
+    "marker": "jt-sync-v1",
+    "acceptedMarkers": []
+  },
+  "adoption": {
+    "rule": "trello-leads",
+    "archived": "suspended",
+    "manualPairs": []
+  },
+  "intakePerCycle": 3,
+  "pollIntervalMs": 30000,
+  "stateFile": "~/.local/share/jt-sync/state/demo.sqlite",
+  "dryRun": false,
+  "titleSeparator": " ⁃ "
+}

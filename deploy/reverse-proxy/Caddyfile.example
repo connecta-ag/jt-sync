@@ -1,0 +1,27 @@
+# Caddy on the same host as JT Sync (docker-compose.yml binds 127.0.0.1:8787). Replace the domain.
+# Set JT_SYNC_PUBLIC_URL to the same https:// origin.
+jt-sync.example.com {
+	request_body {
+		max_size 256KiB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Proxy authentication (JT_SYNC_AUTH_MODE=proxy): uncomment this block and the second header_up line,
+	# and remove the first header_up line. Create the hash with: caddy hash-password
+	# basic_auth {
+	# 	admin <password-hash>
+	# }
+
+	reverse_proxy 127.0.0.1:8787 {
+		# Built-in sign-in (default): never forward a client-supplied user header.
+		header_up -X-Remote-User
+		# header_up X-Remote-User {http.auth.user.id}
+	}
+}

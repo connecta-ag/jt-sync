@@ -1,0 +1,21 @@
+# Managed by jt-sync-engine install.sh
+[Unit]
+Description=jt-sync-ui-action: one web UI host action (flow control, onboarding, configuration, credentials)
+CollectMode=inactive-or-failed
+# Stopping the socket (install.sh, uninstall.sh) stops every running action with it.
+PartOf=jt-sync-ui-action.socket
+
+[Service]
+Type=simple
+User=root
+# Reads one JSON request from the socket and answers with newline-delimited JSON progress lines;
+# its own diagnostics go to the journal.
+ExecStart=/bin/bash /opt/jt-sync-engine/current/host-ui-action.sh
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ProtectHome=yes
+PrivateTmp=yes
+# The lock may wait 300 s; onboarding reads a whole board and project.
+RuntimeMaxSec=3600
+TimeoutStopSec=30

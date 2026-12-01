@@ -1,0 +1,17 @@
+# Managed by jt-sync-engine install.sh
+[Unit]
+Description=jt-sync-ui-action: root helper socket of the JT Sync web UI
+
+[Socket]
+# One jt-sync-ui-action@.service instance per connection; only root and the group of the UI service may connect.
+ListenStream=/run/jt-sync-ui-action/action.sock
+Accept=yes
+SocketUser=root
+SocketGroup=jt-sync-engine
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

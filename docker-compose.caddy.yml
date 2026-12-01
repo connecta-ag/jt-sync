@@ -1,0 +1,33 @@
+# Automatic HTTPS with Caddy. Set JT_SYNC_DOMAIN and JT_SYNC_ADMIN_PASSWORD (or JT_SYNC_ADMIN_PASSWORD_HASH) in .env,
+# point the DNS record here, and open ports 80 and 443:
+#   docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d
+# This overlay requires built-in authentication (JT_SYNC_AUTH_MODE=basic) because Caddy only terminates TLS.
+services:
+  jt-sync:
+    environment:
+      JT_SYNC_AUTH_MODE: "basic"
+      JT_SYNC_PUBLIC_URL: "https://${JT_SYNC_DOMAIN:?Set JT_SYNC_DOMAIN in .env}"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command:
+      - caddy
+      - reverse-proxy
+      - --from
+      - "${JT_SYNC_DOMAIN:?Set JT_SYNC_DOMAIN in .env}"
+      - --to
+      - "http://jt-sync:8787"
+      - --header-down
+      - "Strict-Transport-Security: max-age=31536000; includeSubDomains"
+    depends_on:
+      jt-sync:
+        condition: service_healthy
+    ports: ["80:80", "443:443"]
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:

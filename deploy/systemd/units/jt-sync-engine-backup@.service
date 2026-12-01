@@ -1,0 +1,31 @@
+# Managed by jt-sync-engine install.sh
+[Unit]
+Description=jt-sync-engine: daily consistent copy of the state file of flow %i, newest five kept
+
+[Service]
+Type=oneshot
+Environment=JT_SYNC_APPROVED_FLOWS=/etc/jt-sync-engine/approved-flows.json
+ExecStart=__NODE_BIN__ /opt/jt-sync-engine/current/jt-sync.mjs backup --config /etc/jt-sync-engine/flows/%i/config.json
+TimeoutStartSec=300
+User=jt-sync-engine
+Group=jt-sync-engine
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/jt-sync-engine
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

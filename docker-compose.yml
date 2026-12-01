@@ -1,0 +1,24 @@
+# cp .env.example .env, edit it, then: docker compose up -d
+services:
+  jt-sync:
+    build: .
+    # Once a release tag (e.g. v0.1.0) is published, you can pull the prebuilt multi-arch image instead of building:
+    # image: ghcr.io/connecta-ag/jt-sync:latest
+    restart: unless-stopped
+    # Reaps the flow engine child processes; the server stops them itself (up to about 20 s).
+    init: true
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    env_file: [.env]
+    volumes:
+      # A named volume starts with the image's /data ownership (UID 10001, mode 0700).
+      - jt-sync-data:/data
+      # Alternative bind mount; first run: mkdir -p data && sudo chown 10001:10001 data && sudo chmod 700 data
+      # - ./data:/data
+    ports: ["127.0.0.1:${JT_SYNC_PORT:-8787}:8787"]
+
+volumes:
+  jt-sync-data:

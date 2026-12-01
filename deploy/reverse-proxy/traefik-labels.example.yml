@@ -1,0 +1,29 @@
+# Compose override for an existing Traefik v3 with entrypoint "websecure", certificate resolver "letsencrypt" and an
+# external Docker network "proxy" (adjust the names). Set JT_SYNC_DOMAIN and JT_SYNC_PUBLIC_URL in .env, then run
+# from the repository root:
+#   docker compose -f docker-compose.yml -f deploy/reverse-proxy/traefik-labels.example.yml up -d
+# Keep built-in authentication (JT_SYNC_AUTH_MODE=basic, the default) on this shared-network example.
+# Do NOT enable JT_SYNC_AUTH_MODE=proxy while jt-sync is on a shared Docker network or binds a host port,
+# because peer containers or local processes could bypass Traefik and supply X-Remote-User directly.
+services:
+  jt-sync:
+    environment:
+      JT_SYNC_AUTH_MODE: "basic"
+    networks: [default, proxy]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.jt-sync.rule=Host(`${JT_SYNC_DOMAIN:?Set JT_SYNC_DOMAIN in .env}`)"
+      - "traefik.http.routers.jt-sync.entrypoints=websecure"
+      - "traefik.http.routers.jt-sync.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.jt-sync.middlewares=jt-sync-body,jt-sync-headers"
+      - "traefik.http.services.jt-sync.loadbalancer.server.port=8787"
+      - "traefik.http.middlewares.jt-sync-body.buffering.maxRequestBodyBytes=262144"
+      - "traefik.http.middlewares.jt-sync-headers.headers.stsSeconds=31536000"
+      - "traefik.http.middlewares.jt-sync-headers.headers.contentTypeNosniff=true"
+      # An empty value removes a client-supplied user header.
+      - "traefik.http.middlewares.jt-sync-headers.headers.customrequestheaders.X-Remote-User="
+
+networks:
+  proxy:
+    external: true

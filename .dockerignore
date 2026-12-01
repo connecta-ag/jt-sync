@@ -1,0 +1,12 @@
+.git
+node_modules
+**/node_modules
+dist
+data
+**/.env
+**/.env.*
+docs
+deploy
+*.md
+LICENSE
+**/.DS_Store

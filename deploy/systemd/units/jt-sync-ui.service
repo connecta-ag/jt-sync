@@ -1,0 +1,45 @@
+# Managed by jt-sync-engine install.sh
+[Unit]
+Description=jt-sync-ui: JT Sync web UI (dashboard and controls)
+Requires=jt-sync-ui.socket
+# Ordering only: host actions connect to the root helper socket.
+After=jt-sync-ui.socket jt-sync-ui-action.socket
+
+[Service]
+Type=simple
+Environment=NODE_ENV=production
+Environment=JT_SYNC_RUNTIME_MODE=systemd
+Environment=JT_SYNC_AUTH_MODE=proxy
+EnvironmentFile=/etc/jt-sync-engine/ui.env
+ExecStart=__NODE_BIN__ /opt/jt-sync-engine/current/ui/server.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+# Pause and resume write the state files. Configuration changes go through the root helper socket;
+# connect(2) needs no writable mount.
+ReadOnlyPaths=/etc/jt-sync-engine
+User=jt-sync-engine
+Group=jt-sync-engine
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/jt-sync-engine
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

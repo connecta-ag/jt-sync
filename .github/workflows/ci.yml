@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Hygiene check
+        run: pnpm verify:hygiene
+      - name: Type check
+        run: pnpm typecheck
+      - name: Engine tests
+        run: pnpm sync:test
+      - name: UI tests
+        run: pnpm ui:test
+      - name: Build
+        run: pnpm build
+      - name: Validate the example configuration
+        run: node dist/sync/jt-sync.mjs check-config --config docs/config.example.json
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build --pull -t jt-sync:ci .

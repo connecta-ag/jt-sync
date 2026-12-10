@@ -4,7 +4,8 @@
 // adoption and greenfield, cancel-draft, remove-flow, reactivate), refusals of bad names and symlinks, daily backups.
 // The engine is apps/ui/test/fake-engine.ts (real config loader, Store and backupState; simulated provider work).
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, type PathLike } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -242,6 +243,45 @@ test('credentials: 0600 atomic files, shared rotation fans out to matching flows
   assert.equal((await env.run({action: 'set-credentials', flow: 'nosuch', ...jira()})).exitCode, 2);
   assert.deepEqual(env.leaks(done), []);
   assert.ok(!readdirSync(join(env.etcDir, 'shared')).some(name => name.endsWith('.tmp')));
+});
+
+test('credentials: a failed follower write requires per-flow rotation', async t => {
+  const env = setup(t);
+  env.shared();
+  env.install(0);
+  const sharedFile = join(env.etcDir, 'shared', 'jira.env');
+  const followerFile = join(env.flowDir('demo'), 'jira.env');
+  const previous = fakeEnv('jira');
+  const next = fakeEnv('jira', FAKE_CREDENTIALS_ALT);
+  const request = {action: 'set-credentials', flow: 'shared', provider: 'jira',
+    email: FAKE_CREDENTIALS_ALT.jira.email, apiToken: FAKE_CREDENTIALS_ALT.jira.token} as const;
+
+  const rename = fs.renameSync;
+  const fault = t.mock.method(fs, 'renameSync', (source: PathLike, target: PathLike) => {
+    if (target === followerFile) throw new Error('simulated credential rename failure');
+    rename(source, target);
+  });
+  syncBuiltinESMExports();
+  const failed = await env.run(request).finally(() => {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  });
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.exitCode, 4);
+  assert.match(failed.error!, /FAILED for: demo\b/);
+  assert.ok(failed.logs.includes('flow demo: jira credentials NOT updated (simulated credential rename failure)'));
+  assert.equal(readFileSync(sharedFile, 'utf8'), next);
+  assert.equal(readFileSync(followerFile, 'utf8'), previous);
+
+  const retry = await env.run(request);
+  assert.equal(retry.status, 'succeeded');
+  assert.match(retry.logs.at(-1)!, /^shared jira credentials unchanged \([0-9a-f]{12}\); no flow changed$/);
+  assert.equal(readFileSync(followerFile, 'utf8'), previous);
+
+  const recovered = await env.run({...request, flow: 'demo'});
+  assert.equal(recovered.status, 'succeeded');
+  assert.equal(readFileSync(followerFile, 'utf8'), next);
+  assert.deepEqual(env.leaks([failed, retry, recovered]), []);
 });
 
 test('prepare-dry-run → activate-flow (adoption): registry entry with jiraSite, copied credentials, kept dry-run output, verified plan, apply, start', async t => {

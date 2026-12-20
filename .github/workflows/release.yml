@@ -22,21 +22,10 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      # The full gate (pnpm test + pnpm build) without building the UI twice.
-      - name: Hygiene check
-        run: pnpm verify:hygiene
-      - name: Docs check
-        run: pnpm docs:check
-      - name: Type check
-        run: pnpm typecheck
-      - name: Script tests
-        run: pnpm scripts:test
+      - name: Run full verification suite
+        run: pnpm test
       - name: Build bundles
         run: pnpm build
-      - name: Engine tests
-        run: pnpm sync:test
-      - name: UI tests
-        run: pnpm ui:test:only
       - name: Validate example configuration
         run: node dist/sync/jt-sync.mjs check-config --config docs/config.example.json
 

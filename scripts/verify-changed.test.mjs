@@ -1,6 +1,11 @@
 // Unit tests for the pure path classifier and porcelain parser in scripts/verify-changed.mjs.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { isDocsPath, parseArgs, parsePorcelain, selectChecks, skippedChecks } from './verify-changed.mjs';
 
 const DOCS = ['verify:hygiene', 'docs:check'];
@@ -89,4 +94,14 @@ test('parseArgs accepts only no args, --base <ref>, or --base=<ref>', () => {
   assert.deepEqual(parseArgs(['--base=origin/main']), { base: 'origin/main' });
   const invalid = [['--base'], ['--base='], ['--base', '--flag'], ['--base=-x'], ['--base', ''], ['main'], ['--verbose'], ['--base', 'main', 'extra'], ['--base=main', '--base=dev']];
   for (const argv of invalid) assert.equal(parseArgs(argv), null, argv.join(' '));
+});
+
+test('CLI entry guard runs when invoked through a symlink', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'jt-sync-vc-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const link = join(dir, 'verify-changed.mjs');
+  symlinkSync(fileURLToPath(new URL('./verify-changed.mjs', import.meta.url)), link);
+  const res = spawnSync(process.execPath, [link, '--bad-flag'], { encoding: 'utf8' });
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /usage: verify-changed\.mjs/);
 });

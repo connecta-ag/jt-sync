@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   docs-and-hygiene:
@@ -28,6 +28,8 @@ jobs:
         run: node scripts/check-oss-hygiene.mjs
       - name: Docs check
         run: node scripts/check-docs.mjs
+      - name: Script tests
+        run: node --test scripts/*.test.mjs
       - name: Detect code changes
         id: changes
         env:
@@ -64,8 +66,6 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Type check
         run: pnpm typecheck
-      - name: Script tests
-        run: pnpm scripts:test
       - name: Build
         run: pnpm build
       - name: Engine tests

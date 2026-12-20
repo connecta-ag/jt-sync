@@ -35,14 +35,14 @@ pnpm test && pnpm build && node dist/sync/jt-sync.mjs check-config --config docs
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pushes to `main`, pull requests, and manual dispatch. A newer run for the same event and ref cancels the older one.
+`.github/workflows/ci.yml` runs on pushes to `main`, pull requests, and manual dispatch. A newer pull-request run cancels an older one for the same ref; pushes to `main` are never cancelled mid-run so a docs push cannot cancel verification of an earlier code push.
 
 | Job | Runs | Steps |
 |---|---|---|
-| `docs-and-hygiene` | always | hygiene check, docs check, change detection (no `pnpm install`) |
-| `verify` | code changed | `typecheck`, `scripts:test`, `build` once, `sync:test`, `ui:test:only`, `check-config` |
+| `docs-and-hygiene` | always | hygiene check, docs check, script tests, change detection (no `pnpm install`) |
+| `verify` | code changed | `typecheck`, `build` once, `sync:test`, `ui:test:only`, `check-config` |
 | `docker` | code changed | `docker build --pull` |
 
 "Code changed" is false only when every path in the diff is docs-only by the table above (`docs/config.example.json` counts as code). Manual dispatch, a missing or all-zero base SHA, an empty diff, or any detection error runs `verify` and `docker`. GitHub counts skipped jobs as passing, so `Verify` and `Docker image` can stay required checks as long as `Docs and hygiene` is also required in branch protection (otherwise a failing `Docs and hygiene` job skips both downstream jobs).
 
-`.github/workflows/release.yml` runs the same full checks without building the UI twice before it publishes the image.
+`.github/workflows/release.yml` runs `pnpm test`, `pnpm build`, and `check-config` before publishing the image.

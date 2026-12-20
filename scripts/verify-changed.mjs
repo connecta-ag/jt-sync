@@ -2,6 +2,7 @@
 // Compares the working tree with HEAD (or with --base <ref>), fails safe to the full gate on any
 // shared, tooling, or unknown path, and prints a receipt. CI and merges still run the full gate.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -86,6 +87,10 @@ function main(argv) {
   console.log(`verify:changed: ${revision} vs ${base ?? 'HEAD'}, ${changed.length} changed file(s)`);
   console.log(`  selected: ${checks.join(', ') || 'none'}`);
   console.log(`  skipped:  ${skipped.join(', ') || 'none'}`);
+  if (checks.length === 0) {
+    console.log(`verify:changed: nothing changed vs ${base ?? 'HEAD'}${base === null ? ' (pass --base <ref> to check committed changes)' : ''}`);
+    return 0;
+  }
 
   const started = Date.now();
   for (const check of checks) {
@@ -104,6 +109,15 @@ function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
   process.exitCode = main(process.argv.slice(2));
 }

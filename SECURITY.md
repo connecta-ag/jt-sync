@@ -70,16 +70,7 @@ Addresses in private network ranges are accepted, so that a chat server on your 
 
 ### Write safety
 
-The engine is built so that a bug, a misconfiguration or a compromised mapping cannot write outside one board and one project:
-
-- one write path, the `WriteGate`, which re-reads the target and checks it against the allowlist before every write
-- a configuration bound to exactly one board and one project, and to a registry of approved flows
-- a per-field loop breaker and a per-cycle write cap that pause a flow
-- holds for issues with a Jira security level
-- no operation that deletes an issue, card, comment or attachment
-- adoption planning and dry runs that can send `GET` requests only
-
-Details: [docs/architecture.md](docs/architecture.md#write-safety-invariants).
+Every write to Jira or Trello passes through a single `WriteGate` capability bound to one allowlisted board/project, with fresh target reads, loop breaker, per-cycle write cap, Jira security-level holds, read-only adoption dry runs, and zero provider deletions. See [docs/architecture.md](docs/architecture.md#write-safety-invariants) for the full contract.
 
 ### Container hardening
 
@@ -88,7 +79,7 @@ The provided Docker Compose setup runs the server as an unprivileged user (UID `
 ## Your part
 
 - Serve the UI over HTTPS only, and set `JT_SYNC_PUBLIC_URL`
-- Use a dedicated sync account in Jira and Trello with access to the synced projects and boards only ([docs/configuration.md](docs/configuration.md#use-a-dedicated-sync-account))
+- Use a dedicated sync account in Jira and Trello with access to the synced projects and boards only ([docs/credentials.md](docs/credentials.md#use-a-dedicated-sync-account))
 - Restrict access to the data directory and encrypt its backups
 - Rotate API tokens at `/credentials` when a person with access leaves, and before they expire
 - Keep `.env` out of version control

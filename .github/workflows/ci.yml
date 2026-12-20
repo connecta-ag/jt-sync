@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      ui: ${{ steps.changes.outputs.ui }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -36,19 +37,22 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # Fail safe: verify and build the image unless the diff provably touches docs only.
-          code=true
+          # Fail safe: verify, build the image and run the browser smoke unless the diff provably does not need them.
+          result='true true'
           if [ "$EVENT" != workflow_dispatch ] && [ -n "${BASE//0/}" ] \
             && git fetch --no-tags --depth=1 origin "$BASE" \
             && git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"; then
-            code=$(node --input-type=module -e "
+            result=$(node --input-type=module -e "
               import { readFileSync } from 'node:fs';
-              import { isDocsPath } from './scripts/verify-changed.mjs';
+              import { isDocsPath, selectChecks } from './scripts/verify-changed.mjs';
               const paths = readFileSync(process.argv[1], 'utf8').split('\0').filter(Boolean);
-              console.log(paths.length === 0 || !paths.every(isDocsPath));
-            " "$RUNNER_TEMP/changed") || code=true
+              const all = paths.length === 0;
+              console.log(all || !paths.every(isDocsPath), all || selectChecks(paths).includes('ui:smoke:only'));
+            " "$RUNNER_TEMP/changed") || result='true true'
           fi
-          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+          read -r code ui <<< "$result"
+          echo "code=${code:-true}" | tee -a "$GITHUB_OUTPUT"
+          echo "ui=${ui:-true}" | tee -a "$GITHUB_OUTPUT"
 
   verify:
     name: Verify
@@ -84,3 +88,28 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the image
         run: docker build --pull -t jt-sync:ci .
+
+  ui-smoke:
+    name: UI smoke
+    needs: [docs-and-hygiene]
+    if: needs.docs-and-hygiene.outputs.ui == 'true'
+    runs-on: ubuntu-24.04
+    # The image tag matches the exact playwright devDependency: Chromium and its OS libraries are pre-installed under
+    # PLAYWRIGHT_BROWSERS_PATH=/ms-playwright (set by the image), so no `playwright install --with-deps` runs here.
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
+      options: --init --ipc=host
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the UI
+        run: pnpm ui:build
+      - name: Browser smoke (built app, strict CSP, synthetic fixture)
+        run: pnpm ui:smoke:only

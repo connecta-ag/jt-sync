@@ -10,8 +10,8 @@ import { isDocsPath, parseArgs, parsePorcelain, selectChecks, skippedChecks } fr
 
 const DOCS = ['verify:hygiene', 'docs:check'];
 const SYNC = [...DOCS, 'typecheck', 'sync:build', 'sync:test', 'check-config'];
-const UI = [...DOCS, 'typecheck', 'ui:build', 'ui:test:only'];
-const FULL = [...DOCS, 'typecheck', 'scripts:test', 'build', 'sync:test', 'ui:test:only', 'check-config'];
+const UI = [...DOCS, 'typecheck', 'ui:build', 'ui:test:only', 'ui:smoke:only'];
+const FULL = [...DOCS, 'typecheck', 'scripts:test', 'build', 'sync:test', 'ui:test:only', 'ui:smoke:only', 'check-config'];
 
 test('no changed paths selects no checks', () => {
   assert.deepEqual(selectChecks([]), []);
@@ -39,15 +39,17 @@ test('engine and content changes skip UI checks', () => {
   assert.deepEqual(selectChecks(['apps/sync/test/gate.test.ts', 'packages/content/markdown.ts', 'README.md']), SYNC);
 });
 
-test('UI and asset changes skip engine checks', () => {
+test('UI and asset changes skip engine checks and run the browser smoke suite after the UI build', () => {
   assert.deepEqual(selectChecks(['apps/ui/server/http.ts']), UI);
   assert.deepEqual(selectChecks(['apps/ui/web/src/App.tsx', 'assets/brand/jt-sync/logo.svg']), UI);
+  assert.deepEqual(selectChecks(['apps/ui/smoke/harness.ts']), UI);
 });
 
 test('engine plus UI is the ordered union with builds before their consumers', () => {
   const checks = selectChecks(['apps/ui/server/http.ts', 'apps/sync/gate.ts']);
-  assert.deepEqual(checks, [...DOCS, 'typecheck', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'check-config']);
+  assert.deepEqual(checks, [...DOCS, 'typecheck', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'ui:smoke:only', 'check-config']);
   assert.ok(checks.indexOf('ui:build') < checks.indexOf('ui:test:only'));
+  assert.ok(checks.indexOf('ui:build') < checks.indexOf('ui:smoke:only'));
   assert.ok(checks.indexOf('sync:build') < checks.indexOf('check-config'));
 });
 
@@ -59,6 +61,15 @@ test('shared, tooling, CI, and unknown paths fail safe to the full gate', () => 
   ];
   for (const path of paths) assert.deepEqual(selectChecks([path]), FULL, path);
   assert.deepEqual(selectChecks(['README.md', 'apps/sync/gate.ts', 'apps/ui/server/http.ts', 'package.json']), FULL);
+});
+
+test('the browser smoke check (CI ui-smoke job) runs for UI, shared and unknown paths, never for docs or engine only', () => {
+  const smoke = paths => selectChecks(paths).includes('ui:smoke:only');
+  for (const path of ['apps/ui/web/src/App.tsx', 'apps/ui/server/http.ts', 'apps/ui/smoke/ui.smoke.test.ts', 'assets/brand/jt-sync/logo.svg',
+    'package.json', 'pnpm-lock.yaml', 'tsconfig.json', '.github/workflows/ci.yml', 'scripts/verify-changed.mjs', 'unknown'])
+    assert.equal(smoke([path]), true, path);
+  for (const paths of [['docs/testing.md', 'README.md'], ['apps/sync/gate.ts'], ['packages/content/markdown.ts', 'docs/config.example.json']])
+    assert.equal(smoke(paths), false, paths.join(' '));
 });
 
 test('parsePorcelain reads modified, added, untracked, and deleted entries', () => {
@@ -83,9 +94,9 @@ test('deleting a file is classified by its path', () => {
 test('skippedChecks names the build halves a subset did not run', () => {
   assert.deepEqual(skippedChecks(FULL), []);
   assert.deepEqual(skippedChecks(selectChecks(['apps/sync/gate.ts', 'apps/ui/server/http.ts'])), ['scripts:test']);
-  assert.deepEqual(skippedChecks(SYNC), ['scripts:test', 'ui:build', 'ui:test:only']);
+  assert.deepEqual(skippedChecks(SYNC), ['scripts:test', 'ui:build', 'ui:test:only', 'ui:smoke:only']);
   assert.deepEqual(skippedChecks(UI), ['scripts:test', 'sync:build', 'sync:test', 'check-config']);
-  assert.equal(skippedChecks([]).length, 9);
+  assert.equal(skippedChecks([]).length, 10);
 });
 
 test('parseArgs accepts only no args, --base <ref>, or --base=<ref>', () => {

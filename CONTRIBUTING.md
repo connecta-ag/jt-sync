@@ -34,8 +34,9 @@ Other commands:
 - `pnpm docs:check` – validate frontmatter, internal links & anchors, orphan docs, `AGENTS.md` budget, and env-var parity
 - `pnpm typecheck` – TypeScript, no output files
 - `pnpm sync:test` – engine tests (`apps/sync/test/`)
-- `pnpm ui:test` – builds the UI, then runs the UI server tests (`apps/ui/test/`)
+- `pnpm ui:test` – builds the UI, then runs the UI server and web model tests (`apps/ui/test/`)
 - `pnpm ui:test:only` – runs the UI server tests against the existing `dist/ui/` build, without rebuilding
+- `pnpm ui:smoke` – builds the UI, then runs the Playwright browser smoke suite (`apps/ui/smoke/`); `pnpm ui:smoke:only` skips the build. Needs Chromium once: `pnpm exec playwright install chromium`
 - `pnpm build` – builds both bundles and the web app into `dist/`
 - `pnpm start` – runs the built server (`node dist/ui/server.mjs`)
 - `pnpm sync <command> --config FILE` – runs the engine CLI from source

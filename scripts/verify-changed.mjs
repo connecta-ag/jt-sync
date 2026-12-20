@@ -6,12 +6,12 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ORDER = ['verify:hygiene', 'docs:check', 'typecheck', 'scripts:test', 'build', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'check-config'];
+const ORDER = ['verify:hygiene', 'docs:check', 'typecheck', 'scripts:test', 'build', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'ui:smoke:only', 'check-config'];
 const DOCS = ['verify:hygiene', 'docs:check'];
 const SYNC = [...DOCS, 'typecheck', 'sync:build', 'sync:test', 'check-config'];
-const UI = [...DOCS, 'typecheck', 'ui:build', 'ui:test:only'];
-const FULL = [...DOCS, 'typecheck', 'scripts:test', 'build', 'sync:test', 'ui:test:only', 'check-config'];
-const PARTS = [...DOCS, 'typecheck', 'scripts:test', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'check-config'];
+const UI = [...DOCS, 'typecheck', 'ui:build', 'ui:test:only', 'ui:smoke:only'];
+const FULL = [...DOCS, 'typecheck', 'scripts:test', 'build', 'sync:test', 'ui:test:only', 'ui:smoke:only', 'check-config'];
+const PARTS = [...DOCS, 'typecheck', 'scripts:test', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'ui:smoke:only', 'check-config'];
 const DOC_FILES = new Set(['LICENSE', '.github/PULL_REQUEST_TEMPLATE.md']);
 
 // Docs-only paths never need code checks. docs/config.example.json is code: check-config validates it.

@@ -112,7 +112,8 @@ describe('Suite B: operator journeys', () => {
   });
 
   // Found by pnpm explore: an update-config that finished after the settings page was left seeded the next visit's
-  // draft from the cached configuration, showing the old values as "Unsaved changes" (Review then failed with 409).
+  // draft from the cached configuration, showing the old values as "Unsaved changes" (Review paired them with the
+  // refreshed version and offered to revert the just-applied change).
   test('settings revisit: a configuration installed while away is shown, not a stale draft', async () => {
     const { context, page, problems } = await open();
     try {

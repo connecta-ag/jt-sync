@@ -29,7 +29,9 @@
     "docs:check": "node scripts/check-docs.mjs",
     "typecheck": "tsc --noEmit",
     "verify:hygiene": "node scripts/check-oss-hygiene.mjs",
-    "test": "pnpm verify:hygiene && pnpm docs:check && pnpm typecheck && pnpm sync:test && pnpm ui:test"
+    "verify:changed": "node scripts/verify-changed.mjs",
+    "scripts:test": "node --test scripts/*.test.mjs",
+    "test": "pnpm verify:hygiene && pnpm docs:check && pnpm typecheck && pnpm scripts:test && pnpm sync:test && pnpm ui:test"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.4",

@@ -22,6 +22,7 @@ Open only the single document that owns the area you are changing; do not bulk-r
 | Security model, auth boundaries, webhook SSRF (`apps/ui/server/auth.ts`, `alerts.ts`, `http.ts`) | [SECURITY.md](SECURITY.md) |
 | Architectural decisions | [ADR 001](docs/decisions/adr-001-zero-dependency-sqlite-architecture.md) and [ADR 002](docs/decisions/adr-002-write-gate-capability-model.md) |
 | Release roadmap (`v1.0.0` milestones) | [docs/roadmap.md](docs/roadmap.md) |
+| Test gates, CI jobs (`scripts/verify-changed.mjs`, `.github/workflows/`) | [docs/testing.md](docs/testing.md) |
 | Local setup, style, doc rules | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ## Non-negotiable invariants
@@ -35,8 +36,10 @@ Open only the single document that owns the area you are changing; do not bulk-r
 
 ## Verification
 
+Iterate with `pnpm verify:changed` (checks only what the changed paths affect); run the full gate before merge ([docs/testing.md](docs/testing.md)):
+
 ```sh
-pnpm test         # verify:hygiene + docs:check + typecheck + sync:test + ui:test
+pnpm test         # verify:hygiene + docs:check + typecheck + scripts:test + sync:test + ui:test
 pnpm build        # build dist/sync/jt-sync.mjs, dist/ui/server.mjs, dist/ui/web/
 node dist/sync/jt-sync.mjs check-config --config docs/config.example.json
 pnpm ui:dev       # local demo UI at http://127.0.0.1:5173 (simulated providers, light & dark check)

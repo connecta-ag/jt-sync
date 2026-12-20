@@ -4,13 +4,54 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  docs-and-hygiene:
+    name: Docs and hygiene
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Hygiene check
+        run: node scripts/check-oss-hygiene.mjs
+      - name: Docs check
+        run: node scripts/check-docs.mjs
+      - name: Detect code changes
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Fail safe: verify and build the image unless the diff provably touches docs only.
+          code=true
+          if [ "$EVENT" != workflow_dispatch ] && [ -n "${BASE//0/}" ] \
+            && git fetch --no-tags --depth=1 origin "$BASE" \
+            && git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"; then
+            code=$(node --input-type=module -e "
+              import { readFileSync } from 'node:fs';
+              import { isDocsPath } from './scripts/verify-changed.mjs';
+              const paths = readFileSync(process.argv[1], 'utf8').split('\0').filter(Boolean);
+              console.log(paths.length === 0 || !paths.every(isDocsPath));
+            " "$RUNNER_TEMP/changed") || code=true
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   verify:
     name: Verify
+    needs: [docs-and-hygiene]
+    if: needs.docs-and-hygiene.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,23 +62,23 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Hygiene check
-        run: pnpm verify:hygiene
-      - name: Docs check
-        run: pnpm docs:check
       - name: Type check
         run: pnpm typecheck
+      - name: Script tests
+        run: pnpm scripts:test
+      - name: Build
+        run: pnpm build
       - name: Engine tests
         run: pnpm sync:test
       - name: UI tests
-        run: pnpm ui:test
-      - name: Build
-        run: pnpm build
+        run: pnpm ui:test:only
       - name: Validate the example configuration
         run: node dist/sync/jt-sync.mjs check-config --config docs/config.example.json
 
   docker:
     name: Docker image
+    needs: [docs-and-hygiene]
+    if: needs.docs-and-hygiene.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

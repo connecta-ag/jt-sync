@@ -28,7 +28,8 @@ Optional dev-only port overrides for `pnpm ui:dev`:
 
 Other commands:
 
-- `pnpm test` – everything CI runs except the build: hygiene check, docs check, type check, engine tests, UI tests
+- `pnpm verify:changed` – fast author gate: runs only the checks your changed paths affect (see [docs/testing.md](docs/testing.md))
+- `pnpm test` – the merge gate except the build: hygiene check, docs check, type check, script tests, engine tests, UI tests
 - `pnpm verify:hygiene` – repository secret/path hygiene check
 - `pnpm docs:check` – validate frontmatter, internal links & anchors, orphan docs, `AGENTS.md` budget, and env-var parity
 - `pnpm typecheck` – TypeScript, no output files
@@ -39,7 +40,7 @@ Other commands:
 - `pnpm start` – runs the built server (`node dist/ui/server.mjs`)
 - `pnpm sync <command> --config FILE` – runs the engine CLI from source
 
-Tests use Node's built-in test runner against in-memory fakes and temporary directories.
+Tests use Node's built-in test runner against in-memory fakes and temporary directories. [docs/testing.md](docs/testing.md) defines the author gate, the merge gate, and the CI jobs.
 
 ## Where things are
 

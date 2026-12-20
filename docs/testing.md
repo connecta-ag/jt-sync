@@ -26,7 +26,7 @@ Two local gates, one rule: the fast author gate is for iteration, the full merge
 
 ## Merge gate
 
-Run before every merge and release:
+Run before every merge to `main`:
 
 ```sh
 pnpm test && pnpm build && node dist/sync/jt-sync.mjs check-config --config docs/config.example.json && pnpm ui:smoke:only
@@ -83,4 +83,4 @@ Automated checks do not judge looks. For a visible UI change, review it proporti
 
 Bump the `playwright` devDependency and the `ui-smoke` image tag together.
 
-`.github/workflows/release.yml` runs `pnpm test`, `pnpm build`, and `check-config` before publishing the image.
+`.github/workflows/release.yml` runs `pnpm test` (including `systemd:test`), `pnpm build`, and `check-config` before publishing the image; it stays browser-free because `ci.yml` already gates `main` with `ui-smoke`.

@@ -184,6 +184,9 @@ test('Foreign-site regression: a later loss line does not hide a footer', () => 
     for (const desc of [`${footer}\n\n- &copy;\n`, `${footer}\n\n- foo\n  -\n`, `---\n${footer}\n&copy;\n`]) {
       assert.equal(cardFooters(desc, opts).length, 1, desc);
     }
+    // A multi-line inline loss that spans an indented continuation line (including CRLF) still marks that line as loss.
+    const multiLineLoss = `See *a *b\r\n  ${footer}\r\n`;
+    assert.equal(cardFooters(multiLineLoss, opts).length, 0);
   }
 });
 

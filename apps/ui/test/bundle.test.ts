@@ -61,14 +61,6 @@ function assertNodeOnlyBundle(text: string): string[] {
   return imports;
 }
 
-// The engine bundle is also checked inside apps/sync/build.ts (so pnpm sync:build / pnpm build enforce it even on a fresh tree).
-test('dist/sync/jt-sync.mjs imports only node: built-ins and bundles no test tooling', t => {
-  const engine = join(root, 'dist/sync/jt-sync.mjs');
-  if (!existsSync(engine)) return t.skip('run pnpm sync:build first (sync:build also enforces this)');
-  const imports = assertNodeOnlyBundle(readFileSync(engine, 'utf8'));
-  assert.ok(imports.includes('node:sqlite'));
-});
-
 test('The bundle starts on Node 24 (systemd mode), reports its build and serves flows and the SPA', async t => {
   assert.match(process.version, /^v24\./);
   const dir = mkdtempSync(join(tmpdir(), 'jt-sync-ui-bundle-'));

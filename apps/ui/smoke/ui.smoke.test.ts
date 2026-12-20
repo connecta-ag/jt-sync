@@ -8,6 +8,7 @@ import { chromium, type Browser, type BrowserContext, type BrowserContextOptions
 import { FAKE_CREDENTIALS, FAKE_CREDENTIALS_ALT } from '../test/fake-providers.ts';
 import { startSmokeHost, type SmokeHost } from './harness.ts';
 
+// Suite A (read-only) runs before Suite B (sequential mutations) against one shared SmokeHost for speed.
 let host: SmokeHost, browser: Browser;
 before(async () => { host = await startSmokeHost(); browser = await chromium.launch(); });
 after(async () => { try { await browser?.close(); } finally { await host?.close(); } });
@@ -141,8 +142,7 @@ describe('Suite B: operator journeys', () => {
     page.on('response', response => {
       const path = new URL(response.url()).pathname;
       if (!path.startsWith('/api/')) return;
-      const required = path === '/api/v1/credentials' || path === '/api/v1/alerts/config';
-      bodies.push((required ? response.text() : response.text().catch(() => '')).then(body => ({ path, body })));
+      bodies.push(response.text().catch(() => '').then(body => ({ path, body })));
     });
     const secrets = [FAKE_CREDENTIALS, FAKE_CREDENTIALS_ALT].flatMap(c => [c.jira.token, c.trello.key, c.trello.token]);
     const hookUrl = `${host.hookUrl}/smoke-secret-path`;

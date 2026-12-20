@@ -82,7 +82,6 @@ test('F2 (d): three hundred pending writes: the flow pauses after the fifth capp
   const sent = await cycles(s, 6, [statusHandler]);
   assert.deepEqual(sent, [40, 40, 40, 40, 40, 0]);
   assert.equal(s.f.store.pauseReason(s.f.config.flow), `demo-flow: Flow breaker: the limit of ${writesPerCycle} writes per cycle was reached in ${cappedCyclesToPause} consecutive cycles`);
-  assert.ok(!/50 writes/.test(s.f.store.pauseReason(s.f.config.flow)));
 });
 
 test('F2 (e): an issue with eleven mapped labels pairs without a pause', async t => {

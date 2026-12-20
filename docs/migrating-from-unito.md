@@ -1,3 +1,8 @@
+---
+title: Migrating from Unito
+summary: Zero-duplication migration from Unito using read-only dry runs, conflict rules, paced footer handoff, and custom footer markers.
+---
+
 # Migrating from Unito
 
 You can move a board from Unito to JT Sync without creating a single duplicate card or issue. JT Sync does not start from zero: it reads the links Unito left between your cards and issues, takes over exactly those pairs, and continues from there.
@@ -13,7 +18,7 @@ The whole migration happens in the wizard at `/flows/new` (**Add flow**). Migrat
 ## Before you start
 
 - Complete the first-run setup at `/setup`
-- The sync account needs access to the board and the project. A [dedicated sync account](configuration.md#use-a-dedicated-sync-account) is recommended
+- The sync account needs access to the board and the project. A [dedicated sync account](credentials.md#use-a-dedicated-sync-account) is recommended
 - Leave the Unito flow running for now. You switch it off in step 3
 
 ## 1. Plan and dry run (read-only)

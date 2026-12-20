@@ -1,6 +1,11 @@
+---
+title: Architecture
+summary: Runtime topology (supervisor and systemd modes), WriteGate safety invariants, three-way sync model, and source layout.
+---
+
 # Architecture
 
-An engineering overview: how the processes fit together, which invariants protect your data, and how a sync cycle decides what to write.
+An engineering overview: how the processes fit together, which invariants protect your data, and how a sync cycle decides what to write. Durable design rationale lives in [docs/decisions/](decisions/INDEX.md).
 
 ## Runtime topology
 
@@ -42,7 +47,7 @@ Engines get a minimal environment. The admin password and other server settings 
 
 ### systemd mode (optional)
 
-For hardened bare-metal hosts, each flow is a systemd unit (`jt-sync-engine@<flow>.service`), and the UI server is socket-activated and unprivileged. It cannot write configuration or credentials itself: host actions go as single-line JSON requests over a Unix socket to a small root helper. The web UI and the API are identical in both modes. See [deployment.md](deployment.md#bare-metal-linux-with-systemd).
+For hardened bare-metal hosts, each flow is a systemd unit (`jt-sync-engine@<flow>.service`), and the UI server is socket-activated and unprivileged. It cannot write configuration or credentials itself: host actions go as single-line JSON requests over a Unix socket to a small root helper. The web UI and the API are identical in both modes. See [deploy/systemd/README.md](../deploy/systemd/README.md).
 
 ## Write-safety invariants
 

@@ -23,8 +23,9 @@ pnpm ui:dev
 
 Other commands:
 
-- `pnpm test` – everything CI runs except the build: hygiene check, type check, engine tests, UI tests
-- `pnpm verify:hygiene` – the repository hygiene check alone
+- `pnpm test` – everything CI runs except the build: hygiene check, docs check, type check, engine tests, UI tests
+- `pnpm verify:hygiene` – repository secret/path hygiene check
+- `pnpm docs:build` / `pnpm docs:check` – regenerate `docs/INDEX.md` and validate links, size budgets, env-var parity, and sealed ADRs
 - `pnpm typecheck` – TypeScript, no output files
 - `pnpm sync:test` – engine tests (`apps/sync/test/`)
 - `pnpm ui:test` – builds the UI, then runs the UI server tests (`apps/ui/test/`)
@@ -72,11 +73,14 @@ A change to the gate, the configuration validation, the footer parser, pairing o
 - Tests and documentation use synthetic data only: `https://example.atlassian.net`, made-up ids, invented names. No real site, board, project, account or person
 - `pnpm verify:hygiene` fails on API tokens, private keys, personal home directory paths and real Jira site URLs. Do not weaken its patterns to make a change pass
 
-### Documentation stays true
+### Documentation stays true and lean
 
-Documentation describes what the code does. When you change an environment variable, a command, a configuration field, a default or an API path, update `README.md` and `docs/` in the same pull request, and keep `docs/config.example.json` valid:
+- **Current state only in living docs:** replace obsolete rules and rows in place; record release history in [CHANGELOG.md](CHANGELOG.md) and durable design choices in new `docs/decisions/adr-NNN-*.md` files (never edit sealed ADRs).
+- **One home per fact:** prefer tables and one-fact bullets over prose, and link to the owning document instead of repeating rules.
+- **Keep docs in sync with code:** when changing an environment variable, CLI command, config field, default, or API path, update the owning doc in the same PR, run `pnpm docs:build && pnpm docs:check`, and keep `docs/config.example.json` valid:
 
 ```sh
+pnpm docs:build && pnpm docs:check
 pnpm build
 node dist/sync/jt-sync.mjs check-config --config docs/config.example.json
 ```
@@ -91,7 +95,7 @@ node dist/sync/jt-sync.mjs check-config --config docs/config.example.json
 ## Pull request checklist
 
 - [ ] One topic per pull request, with a description of what changes and why
-- [ ] `pnpm test` passes
+- [ ] `pnpm test` passes (`verify:hygiene`, `docs:check`, `typecheck`, `sync:test`, `ui:test`)
 - [ ] `pnpm build` passes and `check-config` accepts `docs/config.example.json`
 - [ ] New behavior has tests, including its failure cases
 - [ ] No new runtime dependency in the backend

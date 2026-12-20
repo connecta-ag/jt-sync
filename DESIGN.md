@@ -115,7 +115,7 @@ components:
     padding: "0 14px"
 ---
 
-# Design System — JT Sync Control Plane
+# Design System – JT Sync Control Plane
 
 Authoritative visual contract for `apps/ui/web/`. Brand assets: [assets/brand/jt-sync/README.md](assets/brand/jt-sync/README.md).
 
@@ -123,19 +123,19 @@ Authoritative visual contract for `apps/ui/web/`. Brand assets: [assets/brand/jt
 
 - **Mode:** Operate (operational control plane).
 - **Visual Direction:** Modern macOS desktop application craft (inspired by Apple Sequoia/Tahoe System Settings, Linear, Raycast, and Things). Calm, tactile, optically precise, with genuine figure-ground separation in light mode and rich layered graphite-ink depth in dark mode.
-- **Signature Move:** Unified macOS window chrome (frosted translucent toolbar with a centered recessed segmented navigation control) paired with the signet-dot status language and clean `Jira ⇄ Trello` sync-bridge links—never nested cards, side-stripe borders, or SaaS badge soup.
+- **Signature Move:** Unified macOS window chrome (frosted translucent toolbar with a centered recessed segmented navigation control) paired with the signet-dot status language and clean `Jira ⇄ Trello` sync-bridge links: never nested cards, side-stripe borders, or SaaS badge soup.
 
 ## Colors
 
 - **Light mode:** Neutral macOS window canvas (`#f5f5f7`) with crisp pure-white elevated surfaces (`#ffffff`), delicate micro-hairlines (`#d9dde6` / `#c4cad6`), and AA-verified ink (`#0f172a` primary, `#3f4c5e` secondary, `#556275` muted ≥ 5.2:1 on canvas and ≥ 6.1:1 on white).
 - **Brand blue discipline:** `#0088cc` (brand signet dot & decorative focus accents) and `#0074b3` (primary button fill & links, ≥ 5.0:1 WCAG AA contrast with `#ffffff` text). In dark mode, `#33a7e0` with `#0f172a` contrast ink.
-- **Dark mode:** Deep neutral-graphite ink (`#0d1117` canvas, `#151b24` cards, `#19202b` subtle surfaces, `#212a38` recessed wells) — deliberately composed, not inverted.
+- **Dark mode:** Deep neutral-graphite ink (`#0d1117` canvas, `#151b24` cards, `#19202b` subtle surfaces, `#212a38` recessed wells), deliberately composed rather than inverted.
 - **Semantic status:** Emerald (active/verified), amber (paused/held), red (stale/error/429), slate (stopped/neutral). Conveyed through a solid `8 px` signet dot + crisp ink text, never faint-bg + colored-border badge boxes.
 
 ## Typography
 
 - Role ramp (tokens in `index.css` `@theme`): `text-display` 22/32 page title, `text-title` 15/24 card and metric values, `text-sm` 14 body and card titles, `text-label` 13/20 controls, status, help, `text-xs` 12 metadata, `text-caption` 11/16 counts and fingerprints. No literal `text-[…px]` sizes.
-- Native macOS SF Pro stack (`-apple-system, BlinkMacSystemFont, "SF Pro Text", ...`) with `SF Mono` for IDs, keys, fingerprints, and diffs—authentic macOS rendering with zero webfont layout shift.
+- Native macOS SF Pro stack (`-apple-system, BlinkMacSystemFont, "SF Pro Text", ...`) with `SF Mono` for IDs, keys, fingerprints, and diffs for crisp rendering with zero webfont layout shift.
 - Strict semantic heading outline (`h1` page title → `h2` card/section headers → `h3` nested subsections only; zero skipped heading levels).
 - `tabular-nums` on all metrics, counters, timestamps, and tables; `text-wrap: balance` on headings; `text-wrap: pretty` on body and help descriptions.
 
@@ -158,7 +158,7 @@ Authoritative visual contract for `apps/ui/web/`. Brand assets: [assets/brand/jt
 ## Shapes
 
 - Consistent macOS corner hierarchy: `12–16 px` (`rounded-xl` / `rounded-2xl`) for cards, dialogs, and popovers; `8 px` (`rounded-lg`) for inputs, buttons, and segmented tracks; `6 px` (`rounded-md`) for segmented thumbs, badges, and menu options.
-- Clean plain card perimeters—zero left accent stripes or tapered `border-l-*` borders.
+- Clean plain card perimeters: zero left accent stripes or tapered `border-l-*` borders.
 
 ## Components
 
@@ -174,5 +174,5 @@ Authoritative visual contract for `apps/ui/web/`. Brand assets: [assets/brand/jt
 
 - **Do** fix visual issues in `index.css`, `ui.tsx`, or `Select.tsx` (class-level fixes).
 - **Do** keep inputs on a crisp `1 px` inset accent border on focus (zero outward ring expansion) and `cursor: pointer` on every enabled control.
-- **Do** verify both light and dark modes with `impeccable detect` (0 anti-patterns, 0 contrast warnings) and 0 CSP/console errors against `dist/ui/server.mjs`.
+- **Do** verify WCAG AA contrast and 0 CSP/console errors in both light and dark modes against `pnpm ui:dev` or `dist/ui/server.mjs`.
 - **Don't** add raw `<select>`, nested cards, left card accent stripes, faint-bg bordered badge soup, skipped headings, `<style>` tags, or JSX `style={...}` attributes.

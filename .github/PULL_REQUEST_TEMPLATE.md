@@ -1,18 +1,11 @@
 ## Summary
 
-<!-- What changes and why? One topic per pull request. -->
-
-## Documentation impact
-
-- [ ] Updated affected documentation and ran `pnpm docs:build` + `pnpm docs:check`
-- [ ] No documentation impact (reason: <!-- explain why -->)
+<!-- One topic per PR: what changes and why? -->
 
 ## Checklist
 
-- [ ] `pnpm test` passes (`verify:hygiene`, `docs:check`, `typecheck`, `sync:test`, `ui:test`)
-- [ ] `pnpm build` passes and `node dist/sync/jt-sync.mjs check-config --config docs/config.example.json` succeeds
-- [ ] New behavior includes tests covering failure cases
-- [ ] No new runtime npm dependency in `apps/sync/` or `apps/ui/server/`
-- [ ] No second provider write path, no deletions, no weakened `WriteGate` guard
-- [ ] No secrets, real IDs, real Jira sites, or personal data in code, tests, or docs
-- [ ] UI changes (if any): verified in both light and dark modes with 0 console/CSP errors
+- [ ] `pnpm test` passes (`verify:hygiene`, `docs:check`, `typecheck`, `sync:test`, `ui:test`) and `pnpm build` + `check-config` pass
+- [ ] New behavior includes failure-case tests, with synthetic data only (no secrets, real IDs, or personal paths)
+- [ ] Backend invariants preserved: zero backend npm runtime deps, `WriteGate` single write path, zero provider deletions
+- [ ] Documentation updated for any changed env var, CLI command, config key, or behavior (or no doc impact: <!-- reason -->)
+- [ ] UI changes (if any): verified in light and dark mode with 0 console/CSP errors

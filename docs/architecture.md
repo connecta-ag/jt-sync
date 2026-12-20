@@ -5,7 +5,7 @@ summary: Runtime topology (supervisor and systemd modes), WriteGate safety invar
 
 # Architecture
 
-An engineering overview: how the processes fit together, which invariants protect your data, and how a sync cycle decides what to write. Durable design rationale lives in [docs/decisions/](decisions/INDEX.md).
+An engineering overview: how the processes fit together, which invariants protect your data, and how a sync cycle decides what to write. Durable design rationale lives in [ADR 001](decisions/adr-001-zero-dependency-sqlite-architecture.md) and [ADR 002](decisions/adr-002-write-gate-capability-model.md).
 
 ## Runtime topology
 

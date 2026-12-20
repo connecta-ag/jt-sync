@@ -25,7 +25,6 @@
     "ui:test": "tsx apps/ui/build.ts && tsx --test apps/ui/test/*.test.ts",
     "build": "pnpm sync:build && pnpm ui:build",
     "start": "node dist/ui/server.mjs",
-    "docs:build": "node scripts/check-docs.mjs --build",
     "docs:check": "node scripts/check-docs.mjs",
     "typecheck": "tsc --noEmit",
     "verify:hygiene": "node scripts/check-oss-hygiene.mjs",

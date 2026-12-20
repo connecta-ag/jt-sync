@@ -47,7 +47,11 @@ export function markdownContent(source: string): {blocks: Block[]; loss: ReturnT
   });
   const lists = outsideCode(prepared, /^( *([-+*]|\d{1,9}\.) {1,4})(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/gm, ({1: opening}) => opening + token);
   const conversion = parseMarkdown(lists);
-  return {blocks: restoreRules(conversion.document.blocks, token), loss: conversion.loss};
+  // Each rule became three lines (blank, token, blank): locations name lines of the source again.
+  const tokens = lists.split('\n').flatMap((line, index) => line.trim() === token ? [index + 1] : []);
+  const sourceLine = (n: number) => n - 2 * tokens.filter(at => at < n).length - (tokens.includes(n) ? 1 : 0);
+  const loss = conversion.loss.map(item => ({...item, location: item.location.replace(/:(\d+)$/, (_, n: string) => `:${sourceLine(Number(n))}`)}));
+  return {blocks: restoreRules(conversion.document.blocks, token), loss};
 }
 
 // Markdown for cards that reads like text a person wrote. Escapes appear only where

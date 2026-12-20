@@ -70,6 +70,8 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Type check
         run: pnpm typecheck
+      - name: Systemd smoke tests
+        run: pnpm systemd:test
       - name: Build
         run: pnpm build
       - name: Engine tests

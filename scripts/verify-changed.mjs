@@ -6,12 +6,13 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ORDER = ['verify:hygiene', 'docs:check', 'typecheck', 'scripts:test', 'build', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'ui:smoke:only', 'check-config'];
+const ORDER = ['verify:hygiene', 'docs:check', 'typecheck', 'scripts:test', 'systemd:test', 'build', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'ui:smoke:only', 'check-config'];
 const DOCS = ['verify:hygiene', 'docs:check'];
 const SYNC = [...DOCS, 'typecheck', 'sync:build', 'sync:test', 'check-config'];
 const UI = [...DOCS, 'typecheck', 'ui:build', 'ui:test:only', 'ui:smoke:only'];
-const FULL = [...DOCS, 'typecheck', 'scripts:test', 'build', 'sync:test', 'ui:test:only', 'ui:smoke:only', 'check-config'];
-const PARTS = [...DOCS, 'typecheck', 'scripts:test', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'ui:smoke:only', 'check-config'];
+const SYSTEMD = [...DOCS, 'systemd:test'];
+const FULL = [...DOCS, 'typecheck', 'scripts:test', 'systemd:test', 'build', 'sync:test', 'ui:test:only', 'ui:smoke:only', 'check-config'];
+const PARTS = [...DOCS, 'typecheck', 'scripts:test', 'systemd:test', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'ui:smoke:only', 'check-config'];
 const DOC_FILES = new Set(['LICENSE', '.github/PULL_REQUEST_TEMPLATE.md']);
 
 // Docs-only paths never need code checks. docs/config.example.json is code: check-config validates it.
@@ -23,8 +24,11 @@ export function isDocsPath(path) {
 function checksFor(path) {
   if (isDocsPath(path)) return DOCS;
   if (/^(apps\/sync|packages\/content)\//.test(path) || path === 'docs/config.example.json') return SYNC;
+  if (path.startsWith('deploy/systemd/')) return SYSTEMD;
+  // The systemd smoke test compares the action socket unit with the UI's default socket path.
+  if (path === 'apps/ui/server/jobs.ts') return [...UI, 'systemd:test'];
   if (/^(apps\/ui|assets)\//.test(path)) return UI;
-  return FULL; // package.json, lockfile, tsconfig, scripts/, Docker, .github/, and anything unknown
+  return FULL; // package.json, lockfile, tsconfig, scripts/, Docker, .github/, other deploy/ files, and anything unknown
 }
 
 // Pure: the ordered checks for a list of repo-relative paths. No paths means nothing to run.

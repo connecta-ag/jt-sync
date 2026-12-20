@@ -54,32 +54,35 @@ export function parseMarkdown(raw:RawFieldValue):Conversion {
  if(raw!==null&&typeof raw!=='string')throw new Error('Trello description must be explicit null or Markdown text');const loss:Loss[]=[];
  if(raw===null)return {raw,document:document([],true),loss};
  function spans(text:string,path:string,depth=0):Inline[]{
+  const loc=(pos:number)=>{const m=path.match(/^(.*:)(\d+)$/);if(!m||pos<=0)return path;let n=0;for(let k=0;k<pos;k++)if(text[k]==='\n')n++;return `${m[1]}${Number(m[2])+n}`;};
   if(depth>32){loss.push({location:path,node:'emphasis',reason:'Emphasis nesting exceeds supported depth; retained as literal text',raw:text});return [{text:literal(text),marks:[]}];}
   const out:Inline[]=[];let plain='';const flush=()=>{if(plain)out.push({text:plain,marks:[]});plain='';};
   for(let i=0;i<text.length;){
    if(text[i]==='\\'&&i+1<text.length&&/[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~\n]/.test(text[i+1])){plain+=text[i+1];i+=2;continue;}
-   const entity=entityAt(text,i);if(entity){if(entity.unsupported)loss.push({location:path,node:'entity',reason:'Unsupported named entity retained literally',raw:entity.raw});plain+=entity.text;i+=entity.raw.length;continue;}
+   const entity=entityAt(text,i);if(entity){if(entity.unsupported)loss.push({location:loc(i),node:'entity',reason:'Unsupported named entity retained literally',raw:entity.raw});plain+=entity.text;i+=entity.raw.length;continue;}
    const code=codeAt(text,i);if(code){flush();out.push({text:code.text,marks:['code']});i+=code.raw.length;continue;}
-   const link=linkAt(text,i);if(text[i]==='['&&!link&&/^\[[^\]\n]*\](?:\(|\[)/.test(text.slice(i)))loss.push({location:path,node:'link',reason:'Unsupported titled or reference link requires a readable projection',raw:text.slice(i)});if(link){if(link.nested)loss.push({location:path,node:'link',reason:'Nested brackets in link labels require a readable projection',raw:link.raw});flush();const href=safeUrl(link.href);if(!href)loss.push({location:path,node:'link',reason:'Unsafe link rendered as text',raw:link.raw});out.push(...spans(link.label,path,depth+1).map(s=>({...s,...(href?{href}:{})})));i+=link.raw.length;continue;}
+   const link=linkAt(text,i);if(text[i]==='['&&!link&&/^\[[^\]\n]*\](?:\(|\[)/.test(text.slice(i)))loss.push({location:loc(i),node:'link',reason:'Unsupported titled or reference link requires a readable projection',raw:text.slice(i)});if(link){if(link.nested)loss.push({location:loc(i),node:'link',reason:'Nested brackets in link labels require a readable projection',raw:link.raw});flush();const href=safeUrl(link.href);if(!href)loss.push({location:loc(i),node:'link',reason:'Unsafe link rendered as text',raw:link.raw});out.push(...spans(link.label,loc(i),depth+1).map(s=>({...s,...(href?{href}:{})})));i+=link.raw.length;continue;}
    // Bare URLs stay literal; delimiter-like characters in paths cannot become emphasis.
    const bare=text.slice(i).match(/^https?:\/\/(?:\\[\s\S]|[^\s<>\\])+/);if(bare){plain+=literal(bare[0]);i+=bare[0].length;continue;}
    const run=text.slice(i).match(/^(\*+|_+)/)?.[0];
    if(run){
-    if(run.length>3){loss.push({location:path,node:'emphasis',reason:'Unsupported delimiter run retained literally',raw:run});plain+=run;i+=run.length;continue;}
+    if(run.length>3){loss.push({location:loc(i),node:'emphasis',reason:'Unsupported delimiter run retained literally',raw:run});plain+=run;i+=run.length;continue;}
     let end=i+run.length;
     if(flank(text,i,run.length).open){
      for(;end<text.length;end++){if(text[end]==='\\'){end++;continue;}const code=codeAt(text,end);if(code){end+=code.raw.length-1;continue;}if(text.startsWith(run,end)&&text[end-1]!==run[0]&&text[end+run.length]!==run[0]&&flank(text,end,run.length).close)break;}
-     if(end<text.length){const inner=text.slice(i+run.length,end);if(containsDelimiter(inner,run[0]))loss.push({location:path,node:'emphasis',reason:'Overlapping runs of the same emphasis delimiter require a readable projection',raw:text.slice(i,end+run.length)});flush();const marks:Inline['marks']=run.length===3?['em','strong']:run.length===2?['strong']:['em'];out.push(...spans(inner,path,depth+1).map(s=>({...s,marks:[...s.marks,...marks]})));i=end+run.length;continue;}
-     if(containsDelimiter(text.slice(i+run.length),run[0]))loss.push({location:path,node:'emphasis',reason:'Unresolved overlapping emphasis delimiters retained literally',raw:text.slice(i)});
+     if(end<text.length){const inner=text.slice(i+run.length,end);if(containsDelimiter(inner,run[0]))loss.push({location:loc(i),node:'emphasis',reason:'Overlapping runs of the same emphasis delimiter require a readable projection',raw:text.slice(i,end+run.length)});flush();const marks:Inline['marks']=run.length===3?['em','strong']:run.length===2?['strong']:['em'];out.push(...spans(inner,loc(i+run.length),depth+1).map(s=>({...s,marks:[...s.marks,...marks]})));i=end+run.length;continue;}
+     if(containsDelimiter(text.slice(i+run.length),run[0]))loss.push({location:loc(i),node:'emphasis',reason:'Unresolved overlapping emphasis delimiters retained literally',raw:text.slice(i)});
     }
     plain+=run;i+=run.length;continue;
    }
    plain+=text[i++];
   }flush();return inline(out);
  }
- function blocks(lines:string[],path:string):Block[]{
+ // offset: the source line of lines[0], so every location names a source line, also inside list items.
+ function blocks(lines:string[],path:string,offset=0):Block[]{
   const result:Block[]=[];
-  const report=(line:string,index:number,reason:string)=>loss.push({location:`${path}:${index+1}`,node:'markdown',reason,raw:line});
+  const at=(index:number)=>`${path}:${offset+index+1}`;
+  const report=(line:string,index:number,reason:string)=>loss.push({location:at(index),node:'markdown',reason,raw:line});
   const structural=(line:string)=>!!(headingStart(line)||fenceStart(line)||listMarker(line))||!!unsupportedLine(line);
   const interrupt=(line:string)=>{const marker=listMarker(line);return marker?!!marker.body.trim():structural(line);};
   for(let i=0;i<lines.length;){const line=lines[i];if(!line.trim()){i++;continue;}
@@ -89,10 +92,10 @@ export function parseMarkdown(raw:RawFieldValue):Conversion {
     if(!closed)report(line,start,'Unclosed code fence');result.push({type:'code',text:body.join('\n'),language:info&&/^[A-Za-z0-9_+-]+$/.test(info)?info:null});continue;
    }
    // Unsupported constructs are checked before a thematic break can become a list.
-   const unsupported=unsupportedLine(line);if(unsupported){report(line,i,unsupported);result.push({type:'paragraph',content:spans(line,`${path}:${++i}`)});continue;}
+   const unsupported=unsupportedLine(line);if(unsupported){report(line,i,unsupported);result.push({type:'paragraph',content:spans(line,at(i++))});continue;}
    const list=listMarker(line);if(list){const items:Block[][]=[];
     while(i<lines.length){const marker=listMarker(lines[i]);if(!marker||marker.ordered!==list.ordered||(!marker.ordered&&marker.marker!==list.marker)||unsupportedLine(lines[i]))break;
-     const sub=[marker.body];i++;let blank=false,emptyEnded=false;
+     const first=i,sub=[marker.body];i++;let blank=false,emptyEnded=false;
      while(i<lines.length){const next=lines[i];if(!next.trim()){
        // An immediately blank line ends a blank-start item, but may separate sibling items.
        if(marker.body===''&&sub.length===1){i++;emptyEnded=true;break;}
@@ -104,12 +107,12 @@ export function parseMarkdown(raw:RawFieldValue):Conversion {
       if(!blank&&!structural(next))report(next,i,'Unsupported lazy list continuation or insufficient content-column indentation requires a readable projection');
       break;
      }
-     items.push(blocks(sub,`${path}.item[${items.length}]`));
+     items.push(blocks(sub,`${path}.item[${items.length}]`,offset+first));
      const next=listMarker(lines[i]??'');if(!next||!emptyEnded&&next.indent>=marker.column)break;
     }
     result.push({type:'list',ordered:list.ordered,start:list.start,items});continue;
    }
-   const heading=headingStart(line);if(heading){const text=(heading[2]??'').replace(/(?:^|[ \t]+)#+[ \t]*$/,'').replace(/[ \t]+$/,'');result.push({type:'heading',level:heading[1].length,content:spans(text,`${path}:${i+1}`)});i++;continue;}
+   const heading=headingStart(line);if(heading){const text=(heading[2]??'').replace(/(?:^|[ \t]+)#+[ \t]*$/,'').replace(/[ \t]+$/,'');result.push({type:'heading',level:heading[1].length,content:spans(text,at(i))});i++;continue;}
    const paragraph:string[]=[];const start=i;
    while(i<lines.length&&lines[i].trim()&&(i===start||!interrupt(lines[i]))){const text=lines[i];
     if(i>start&&/^ {0,3}(?:=+|-+)\s*$/.test(text))report(text,i,'Unsupported setext heading requires a readable projection');
@@ -117,7 +120,7 @@ export function parseMarkdown(raw:RawFieldValue):Conversion {
    }
    if(i<lines.length&&/^ {0,3}(?:=+|-+)\s*$/.test(lines[i])){report(lines[i],i,'Unsupported setext heading requires a readable projection');paragraph.push(lines[i++]);}
    const next=listMarker(lines[i]??'');if(next?.ordered&&next.start!==1)report(lines[i],i,'Non-1 ordered marker cannot interrupt a paragraph without changing semantics');
-   result.push({type:'paragraph',content:spans(paragraph.join('\n'),`${path}:${start+1}`)});
+   result.push({type:'paragraph',content:spans(paragraph.join('\n'),at(start))});
   }return result;
  }
  return {raw,document:document(blocks(raw.replace(/\r\n?/g,'\n').split('\n'),'line')),loss};

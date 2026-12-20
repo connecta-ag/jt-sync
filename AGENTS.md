@@ -39,7 +39,7 @@ Open only the single document that owns the area you are changing; do not bulk-r
 Iterate with `pnpm verify:changed` (checks only what the changed paths affect); run the full gate before merge ([docs/testing.md](docs/testing.md)):
 
 ```sh
-pnpm test         # verify:hygiene + docs:check + typecheck + scripts:test + sync:test + ui:test
+pnpm test         # verify:hygiene + docs:check + typecheck + scripts:test + systemd:test + sync:test + ui:test
 pnpm build        # build dist/sync/jt-sync.mjs, dist/ui/server.mjs, dist/ui/web/
 node dist/sync/jt-sync.mjs check-config --config docs/config.example.json
 pnpm ui:smoke:only # Playwright smoke of the built UI (routes x sizes x themes, 4 journeys)

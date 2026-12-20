@@ -42,10 +42,7 @@ test('dist/ui/server.mjs imports only node: built-ins and holds no provider writ
   assert.equal(text.match(/\breadCredentials\(/g)?.length, 4, 'the definition, two reads in fileCredentials, one in readCredentialFile');
   assert.ok(text.includes('Discovery is read-only'), 'the GET-only fetch guard is bundled');
   assert.equal([...text.matchAll(/\bmethod:\s*["'`]GET["'`]/g)].length, 1, 'one provider fetch, GET (discovery and whoami)');
-  const imports = [...text.matchAll(/^import\s.*?from\s+["']([^"']+)["']/gm), ...text.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)].map(match => match[1]!);
-  assert.ok(imports.length > 0);
-  assert.deepEqual(imports.filter(name => !name.startsWith('node:')), []);
-  assert.ok(!/\brequire\(/.test(text), 'no CommonJS require in the ESM bundle');
+  assertNodeOnlyBundle(text);
   // From apps/sync only the pure modules and the Store (SQLite): no provider client, credentials or engine code.
   const modules = [...text.matchAll(/^\/\/ (apps\/\S+)$/gm)].map(match => match[1]!);
   assert.deepEqual([...new Set(modules.filter(name => name.startsWith('apps/sync/')))].sort(),
@@ -53,6 +50,23 @@ test('dist/ui/server.mjs imports only node: built-ins and holds no provider writ
   assert.ok(existsSync(join(web, 'index.html')));
   assert.ok(readdirSync(join(web, 'assets')).some(name => name.endsWith('.js')));
   assert.ok(!/\.env|credentials/i.test(readdirSync(web, {recursive: true}).join('\n')));
+});
+
+function assertNodeOnlyBundle(text: string): string[] {
+  const imports = [...text.matchAll(/^import\s.*?from\s+["']([^"']+)["']/gm), ...text.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)].map(match => match[1]!);
+  assert.ok(imports.length > 0);
+  assert.deepEqual(imports.filter(name => !name.startsWith('node:')), []);
+  assert.ok(!/\brequire\(/.test(text), 'no CommonJS require in the ESM bundle');
+  assert.ok(!/fast-check|node:test|node:assert|^\/\/ node_modules\//m.test(text), 'no test dependency or npm module is bundled');
+  return imports;
+}
+
+// The engine bundle is also checked inside apps/sync/build.ts (so pnpm sync:build / pnpm build enforce it even on a fresh tree).
+test('dist/sync/jt-sync.mjs imports only node: built-ins and bundles no test tooling', t => {
+  const engine = join(root, 'dist/sync/jt-sync.mjs');
+  if (!existsSync(engine)) return t.skip('run pnpm sync:build first (sync:build also enforces this)');
+  const imports = assertNodeOnlyBundle(readFileSync(engine, 'utf8'));
+  assert.ok(imports.includes('node:sqlite'));
 });
 
 test('The bundle starts on Node 24 (systemd mode), reports its build and serves flows and the SPA', async t => {

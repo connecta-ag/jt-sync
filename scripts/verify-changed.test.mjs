@@ -11,7 +11,8 @@ import { isDocsPath, parseArgs, parsePorcelain, selectChecks, skippedChecks } fr
 const DOCS = ['verify:hygiene', 'docs:check'];
 const SYNC = [...DOCS, 'typecheck', 'sync:build', 'sync:test', 'check-config'];
 const UI = [...DOCS, 'typecheck', 'ui:build', 'ui:test:only', 'ui:smoke:only'];
-const FULL = [...DOCS, 'typecheck', 'scripts:test', 'build', 'sync:test', 'ui:test:only', 'ui:smoke:only', 'check-config'];
+const SYSTEMD = [...DOCS, 'systemd:test'];
+const FULL = [...DOCS, 'typecheck', 'scripts:test', 'systemd:test', 'build', 'sync:test', 'ui:test:only', 'ui:smoke:only', 'check-config'];
 
 test('no changed paths selects no checks', () => {
   assert.deepEqual(selectChecks([]), []);
@@ -45,6 +46,16 @@ test('UI and asset changes skip engine checks and run the browser smoke suite af
   assert.deepEqual(selectChecks(['apps/ui/smoke/harness.ts']), UI);
 });
 
+test('systemd scripts, units and their smoke test run only the systemd smoke test', () => {
+  for (const path of ['deploy/systemd/install.sh', 'deploy/systemd/host-ui-action.sh', 'deploy/systemd/units/jt-sync-ui.socket', 'deploy/systemd/systemd.test.mjs']) {
+    assert.deepEqual(selectChecks([path]), SYSTEMD, path);
+  }
+  assert.deepEqual(selectChecks(['deploy/systemd/README.md']), DOCS);
+  // The smoke test reads the UI's default action socket path.
+  assert.deepEqual(selectChecks(['apps/ui/server/jobs.ts']), [...DOCS, 'typecheck', 'systemd:test', 'ui:build', 'ui:test:only', 'ui:smoke:only']);
+  assert.deepEqual(selectChecks(['deploy/systemd/install.sh', 'apps/sync/gate.ts']), [...DOCS, 'typecheck', 'systemd:test', 'sync:build', 'sync:test', 'check-config']);
+});
+
 test('engine plus UI is the ordered union with builds before their consumers', () => {
   const checks = selectChecks(['apps/ui/server/http.ts', 'apps/sync/gate.ts']);
   assert.deepEqual(checks, [...DOCS, 'typecheck', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'ui:smoke:only', 'check-config']);
@@ -57,7 +68,7 @@ test('shared, tooling, CI, and unknown paths fail safe to the full gate', () => 
   const paths = [
     'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'scripts/check-docs.mjs', 'Dockerfile',
     'docker-compose.yml', 'docker-compose.caddy.yml', '.github/workflows/ci.yml', '.env.example',
-    'deploy/systemd/jt-sync.service', 'apps/new-thing/index.ts', 'apps/sync', 'unknown',
+    'deploy/reverse-proxy/Caddyfile.example', 'apps/new-thing/index.ts', 'apps/sync', 'unknown',
   ];
   for (const path of paths) assert.deepEqual(selectChecks([path]), FULL, path);
   assert.deepEqual(selectChecks(['README.md', 'apps/sync/gate.ts', 'apps/ui/server/http.ts', 'package.json']), FULL);
@@ -68,7 +79,7 @@ test('the browser smoke check (CI ui-smoke job) runs for UI, shared and unknown 
   for (const path of ['apps/ui/web/src/App.tsx', 'apps/ui/server/http.ts', 'apps/ui/smoke/ui.smoke.test.ts', 'assets/brand/jt-sync/logo.svg',
     'package.json', 'pnpm-lock.yaml', 'tsconfig.json', '.github/workflows/ci.yml', 'scripts/verify-changed.mjs', 'unknown'])
     assert.equal(smoke([path]), true, path);
-  for (const paths of [['docs/testing.md', 'README.md'], ['apps/sync/gate.ts'], ['packages/content/markdown.ts', 'docs/config.example.json']])
+  for (const paths of [['docs/testing.md', 'README.md'], ['apps/sync/gate.ts'], ['packages/content/markdown.ts', 'docs/config.example.json'], ['deploy/systemd/install.sh']])
     assert.equal(smoke(paths), false, paths.join(' '));
 });
 
@@ -93,10 +104,11 @@ test('deleting a file is classified by its path', () => {
 
 test('skippedChecks names the build halves a subset did not run', () => {
   assert.deepEqual(skippedChecks(FULL), []);
-  assert.deepEqual(skippedChecks(selectChecks(['apps/sync/gate.ts', 'apps/ui/server/http.ts'])), ['scripts:test']);
-  assert.deepEqual(skippedChecks(SYNC), ['scripts:test', 'ui:build', 'ui:test:only', 'ui:smoke:only']);
-  assert.deepEqual(skippedChecks(UI), ['scripts:test', 'sync:build', 'sync:test', 'check-config']);
-  assert.equal(skippedChecks([]).length, 10);
+  assert.deepEqual(skippedChecks(selectChecks(['apps/sync/gate.ts', 'apps/ui/server/http.ts'])), ['scripts:test', 'systemd:test']);
+  assert.deepEqual(skippedChecks(SYNC), ['scripts:test', 'systemd:test', 'ui:build', 'ui:test:only', 'ui:smoke:only']);
+  assert.deepEqual(skippedChecks(UI), ['scripts:test', 'systemd:test', 'sync:build', 'sync:test', 'check-config']);
+  assert.deepEqual(skippedChecks(SYSTEMD), ['typecheck', 'scripts:test', 'sync:build', 'sync:test', 'ui:build', 'ui:test:only', 'ui:smoke:only', 'check-config']);
+  assert.equal(skippedChecks([]).length, 11);
 });
 
 test('parseArgs accepts only no args, --base <ref>, or --base=<ref>', () => {

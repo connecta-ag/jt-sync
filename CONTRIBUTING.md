@@ -29,11 +29,12 @@ Optional dev-only port overrides for `pnpm ui:dev`:
 Other commands:
 
 - `pnpm verify:changed` – fast author gate: runs only the checks your changed paths affect (see [docs/testing.md](docs/testing.md))
-- `pnpm test` – the merge gate except the build: hygiene check, docs check, type check, script tests, engine tests, UI tests
+- `pnpm test` – the merge gate except the build: hygiene check, docs check, type check, script tests, systemd smoke tests, engine tests, UI tests
 - `pnpm verify:hygiene` – repository secret/path hygiene check
 - `pnpm docs:check` – validate frontmatter, internal links & anchors, orphan docs, `AGENTS.md` budget, and env-var parity
 - `pnpm typecheck` – TypeScript, no output files
-- `pnpm sync:test` – engine tests (`apps/sync/test/`)
+- `pnpm sync:test` – engine tests (`apps/sync/test/`), including the seeded property laws
+- `pnpm systemd:test` – smoke tests of `deploy/systemd/` in a fake root (no root or systemd needed)
 - `pnpm ui:test` – builds the UI, then runs the UI server and web model tests (`apps/ui/test/`)
 - `pnpm ui:test:only` – runs the UI server tests against the existing `dist/ui/` build, without rebuilding
 - `pnpm ui:smoke` – builds the UI, then runs the Playwright browser smoke suite (`apps/ui/smoke/`); `pnpm ui:smoke:only` skips the build. Needs Chromium once: `pnpm exec playwright install chromium`

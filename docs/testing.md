@@ -15,8 +15,9 @@ Two local gates, one rule: the fast author gate is for iteration, the full merge
 |---|---|
 | Docs only: `**/*.md`, `docs/**` (except `docs/config.example.json`), `LICENSE`, `.github/ISSUE_TEMPLATE/**`, `.github/PULL_REQUEST_TEMPLATE.md` | `verify:hygiene`, `docs:check` |
 | `apps/sync/**`, `packages/content/**`, `docs/config.example.json` | docs checks + `typecheck`, `sync:build`, `sync:test`, `check-config` |
-| `apps/ui/**`, `assets/**` | docs checks + `typecheck`, `ui:build`, `ui:test:only`, `ui:smoke:only` |
-| Anything else (`package.json`, lockfile, `tsconfig.json`, `scripts/**`, Docker, `.github/**`, unknown paths) | full gate |
+| `apps/ui/**`, `assets/**` | docs checks + `typecheck`, `ui:build`, `ui:test:only`, `ui:smoke:only` (`apps/ui/server/jobs.ts` adds `systemd:test`) |
+| `deploy/systemd/**` (except Markdown) | docs checks + `systemd:test` |
+| Anything else (`package.json`, lockfile, `tsconfig.json`, `scripts/**`, Docker, other `deploy/**`, `.github/**`, unknown paths) | full gate |
 
 - Engine and UI changes together run the union, builds before their consumers.
 - A clean tree (no changed paths) runs nothing. Pass `--base main` to check a committed branch.
@@ -31,7 +32,23 @@ Run before every merge and release:
 pnpm test && pnpm build && node dist/sync/jt-sync.mjs check-config --config docs/config.example.json && pnpm ui:smoke:only
 ```
 
-`pnpm test` runs `verify:hygiene`, `docs:check`, `typecheck`, `scripts:test`, `sync:test`, and `ui:test` (which builds the UI first). It stays browser-free; `ui:smoke:only` adds the browser smoke suite against the build.
+`pnpm test` runs `verify:hygiene`, `docs:check`, `typecheck`, `scripts:test`, `systemd:test`, `sync:test`, and `ui:test` (which builds the UI first). It stays browser-free; `ui:smoke:only` adds the browser smoke suite against the build.
+
+## Property laws
+
+`apps/sync/test/properties.test.ts` runs inside `sync:test`: seeded [fast-check](https://fast-check.dev/) laws for footers and foreign sites, ADF and Markdown canonicalization, three-way decisions, and the write gate's allowlist, dry run, pause, stale-plan and breaker refusals.
+
+- Every property uses the file's fixed `seed` (never a random one) and a bounded `numRuns`; the file stays under 2 seconds.
+- A failure prints the seed, the replay `path` and the shrunk counterexample. Fix the cause, then add the counterexample as a named unit test next to the property (a `... regression:` test), so the case stays covered when the generators change.
+- A new property must fail when the invariant it guards is broken: break the code once locally, watch the law fail, then revert.
+
+## Systemd smoke tests
+
+`pnpm systemd:test` (`deploy/systemd/systemd.test.mjs`) needs neither root nor systemd and runs on Linux and macOS (bash 3.2 or newer):
+
+- `bash -n` and `set -euo pipefail` for every `deploy/systemd/*.sh`.
+- The unit files: exactly the ones `host-lib.sh` manages, the install marker, hardening directives, and `ExecStart`, state, configuration and socket paths that match `host-lib.sh` and the UI.
+- `host-lib.sh` and `host-ui-action.sh` copied into a temporary fake root with fake `id` and `systemctl` on `PATH`: the startup wait for a completed cycle, flow name rules, and refusals of invalid flows, `../` traversal, unknown actions and fields, and non-root callers before any host change.
 
 ## Web UI tests
 
@@ -58,11 +75,11 @@ Automated checks do not judge looks. For a visible UI change, review it proporti
 | Job | Runs | Steps |
 |---|---|---|
 | `docs-and-hygiene` | always | hygiene check, docs check, script tests, change detection (no `pnpm install`) |
-| `verify` | code changed | `typecheck`, `build` once, `sync:test`, `ui:test:only`, `check-config` |
+| `verify` | code changed | `typecheck`, `systemd:test`, `build` once, `sync:test`, `ui:test:only`, `check-config` |
 | `docker` | code changed | `docker build --pull` |
 | `ui-smoke` | UI changed | `ui:build`, `ui:smoke:only` in the `mcr.microsoft.com/playwright` image whose tag matches the exact `playwright` version (browser pre-installed) |
 
-"Code changed" is false only when every path in the diff is docs-only by the table above (`docs/config.example.json` counts as code). "UI changed" is true when the author gate table above would select `ui:smoke:only` for the diff (`selectChecks` in `scripts/verify-changed.mjs`): any UI, asset, shared, tooling, CI, or unknown path, but not docs-only or engine-only changes. Manual dispatch, a missing or all-zero base SHA, an empty diff, or any detection error runs `verify`, `docker`, and `ui-smoke`. GitHub counts skipped jobs as passing, so `Verify`, `Docker image`, and `UI smoke` can stay required checks as long as `Docs and hygiene` is also required in branch protection (otherwise a failing `Docs and hygiene` job skips all three downstream jobs).
+"Code changed" is false only when every path in the diff is docs-only by the table above (`docs/config.example.json` counts as code). "UI changed" is true when the author gate table above would select `ui:smoke:only` for the diff (`selectChecks` in `scripts/verify-changed.mjs`): any UI, asset, shared, tooling, CI, or unknown path, but not docs-only, engine-only, or `deploy/systemd`-only changes. Manual dispatch, a missing or all-zero base SHA, an empty diff, or any detection error runs `verify`, `docker`, and `ui-smoke`. GitHub counts skipped jobs as passing, so `Verify`, `Docker image`, and `UI smoke` can stay required checks as long as `Docs and hygiene` is also required in branch protection (otherwise a failing `Docs and hygiene` job skips all three downstream jobs).
 
 Bump the `playwright` devDependency and the `ui-smoke` image tag together.
 

@@ -15,16 +15,18 @@ function lossLines(desc: string): Set<number> {
   const lines = new Set<number>();
   // The engine's Markdown adapter: titled links are ordinary content, indented code and unsupported syntax are loss.
   for (const loss of markdownContent(desc).loss) {
-    const line = loss.location.match(/:(\d+)$/)?.[1];
-    if (line) lines.add(Number(line));
-    if (typeof loss.raw === 'string') {
-      const at = desc.indexOf(loss.raw.trim());
-      if (loss.raw.trim() && at >= 0) for (let n = lineOf(desc, at), end = lineOf(desc, at + loss.raw.trim().length); n <= end; n++) lines.add(n);
-    }
+    // Every Markdown location ends in the source line the loss starts on, also inside a list item or multi-line paragraph.
+    const line = Number(loss.location.match(/^line\S*:(\d+)$/)?.[1]);
+    if (!line) continue;
+    const trimmed = typeof loss.raw === 'string' ? loss.raw.trim() : '';
+    const at = trimmed ? desc.indexOf(trimmed, offsetOfLine(desc, line)) : -1;
+    if (at >= 0) for (let n = lineOf(desc, at), end = lineOf(desc, at + trimmed.length); n <= end; n++) lines.add(n);
+    else lines.add(line);
   }
   return lines;
 }
 const lineOf = (text: string, offset: number) => text.slice(0, offset).split('\n').length;
+const offsetOfLine = (text: string, line: number) => text.split('\n').slice(0, line - 1).reduce((sum, part) => sum + part.length + 1, 0);
 
 export function cardFooters(desc: string, opts: FooterOptions = {}): FooterInfo[] {
   const readable = new Set(parseMarkdown(desc, opts).map(link => link.url));

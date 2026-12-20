@@ -96,6 +96,7 @@ export class Engine {
     finally {
       cycle.finishedAt = new Date().toISOString();
       this.store.setCursor(this.config.flow, 'lastCycle', cycle);
+      if (cycle.status === 'complete') this.store.setCursor(this.config.flow, 'lastCompletedCycle', cycle);
       this.cycling = false;
       this.runtime.flushCounters?.();
     }

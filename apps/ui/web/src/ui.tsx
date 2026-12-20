@@ -66,7 +66,7 @@ export function Card({ children, className, tone = 'default', interactive, role 
   children: ReactNode; className?: string; tone?: keyof typeof cardTones; interactive?: boolean; role?: string;
 }) {
   return (
-    <section role={role} className={cx('relative rounded-xl border bg-surface shadow-card', cardTones[tone],
+    <section role={role} className={cx('relative min-w-0 rounded-xl border bg-surface shadow-card', cardTones[tone],
       interactive && 'transition-[box-shadow,border-color] duration-150 hover:border-line-strong hover:shadow-card-hover', className)}>
       {children}
     </section>
@@ -354,12 +354,26 @@ export function TabBar<T extends string>({ label, tabs, selected, onSelect, idPr
   label: string; tabs: { id: T; label: string; icon?: LucideIcon; count?: number; countTone?: 'slate' | 'amber' | 'red' }[];
   selected: T; onSelect: (id: T) => void; idPrefix: string; controls: (id: T) => string;
 }) {
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const move = (index: number) => {
+    const next = tabs[(index + tabs.length) % tabs.length];
+    if (!next) return;
+    onSelect(next.id);
+    buttons.current[(index + tabs.length) % tabs.length]?.focus();
+  };
   return (
     <div role="tablist" aria-label={label} className="flex gap-6 overflow-x-auto border-b border-line">
-      {tabs.map(t => {
+      {tabs.map((t, i) => {
         const on = t.id === selected;
         return (
-          <button key={t.id} type="button" role="tab" id={`${idPrefix}-${t.id}`} aria-selected={on} aria-controls={controls(t.id)} onClick={() => onSelect(t.id)}
+          <button key={t.id} ref={el => { buttons.current[i] = el; }} type="button" role="tab" id={`${idPrefix}-${t.id}`}
+            tabIndex={on ? 0 : -1} aria-selected={on} aria-controls={controls(t.id)} onClick={() => onSelect(t.id)}
+            onKeyDown={event => {
+              if (event.key === 'ArrowRight') { event.preventDefault(); move(i + 1); }
+              else if (event.key === 'ArrowLeft') { event.preventDefault(); move(i - 1); }
+              else if (event.key === 'Home') { event.preventDefault(); move(0); }
+              else if (event.key === 'End') { event.preventDefault(); move(tabs.length - 1); }
+            }}
             className={cx('relative -mb-px flex h-11 shrink-0 items-center gap-2 border-b-2 text-sm font-medium whitespace-nowrap transition-colors focus-visible:ring-inset',
               on ? 'border-accent text-fg' : 'border-transparent text-fg-muted hover:border-line-strong hover:text-fg')}>
             {t.icon && <t.icon aria-hidden className={cx('size-4', on ? 'text-accent' : 'opacity-80')} />}{t.label}

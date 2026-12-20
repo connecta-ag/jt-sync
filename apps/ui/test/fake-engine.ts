@@ -25,9 +25,16 @@ if (command === 'run') {
   const store = new Store(config.stateFile);
   store.acquireLock();
   const startedAt = new Date().toISOString();
+  const finishedAt = new Date().toISOString();
   store.enable(config.flow);
   store.setCursor(config.flow, 'completedCycles', (store.cursor<number>(config.flow, 'completedCycles') ?? 0) + 1);
-  store.setCursor(config.flow, 'lastCycle', {id: randomUUID(), startedAt, finishedAt: new Date().toISOString(), status: 'complete'});
+  const completed = {id: randomUUID(), startedAt, finishedAt, status: 'complete'};
+  store.setCursor(config.flow, 'lastCompletedCycle', completed);
+  if (existsSync(join(flowDir, 'back-to-back'))) {
+    store.setCursor(config.flow, 'lastCycle', {id: randomUUID(), startedAt: finishedAt, status: 'running'});
+  } else {
+    store.setCursor(config.flow, 'lastCycle', completed);
+  }
   console.log(`run started, flow ${config.flow}`);
   console.log('GET https://api.trello.com/1/boards/x?key=fake-key-in-url&token=fake-token-in-url 200');
   if (existsSync(join(flowDir, 'ignore-sigterm'))) process.on('SIGTERM', () => console.log('ignoring SIGTERM'));

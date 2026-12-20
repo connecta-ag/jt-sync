@@ -444,3 +444,12 @@ test('daily backups: each flow with a state file, newest five kept, 0600; the ti
   stop();
   assert.deepEqual([...new Set(calls)], ['demo']);
 });
+
+test('start succeeds when cycle 2 starts immediately and overwrites lastCycle with running', async t => {
+  const env = setup(t, {cycleWaitMs: 3_000, cyclePollMs: 50});
+  env.install(0, ['back-to-back']);
+  const started = await env.run({action: 'start', flow: 'demo'});
+  assert.equal(started.status, 'succeeded', started.logs.join('\n'));
+  assert.ok(started.logs.some(line => /^first cycle complete at /.test(line)));
+  assert.deepEqual(await env.unit('demo'), {state: 'active', enabled: true});
+});

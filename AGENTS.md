@@ -21,6 +21,7 @@ Open only the single document that owns the area you are changing; do not bulk-r
 | Web UI tokens, primitives, focus, CSP (`apps/ui/web/`) | [DESIGN.md](DESIGN.md) |
 | Security model, auth boundaries, webhook SSRF (`apps/ui/server/auth.ts`, `alerts.ts`, `http.ts`) | [SECURITY.md](SECURITY.md) |
 | Architectural decisions | [ADR 001](docs/decisions/adr-001-zero-dependency-sqlite-architecture.md) and [ADR 002](docs/decisions/adr-002-write-gate-capability-model.md) |
+| Release roadmap (`v1.0.0` milestones) | [docs/roadmap.md](docs/roadmap.md) |
 | Local setup, style, doc rules | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ## Non-negotiable invariants

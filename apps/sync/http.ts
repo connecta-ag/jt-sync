@@ -5,12 +5,14 @@ import { assertMutationPermit, type MutationPermit } from './gate.ts';
 
 export type Fetch = typeof fetch;
 export interface ReadFailure {provider: Provider; route: string; status: number | null; attempt: number; retrying: boolean}
+export interface RateLimitEvent {provider: Provider; waitMs: number}
 export interface HttpOptions {
   fetch?: Fetch;
   signal?: AbortSignal;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   onReadFailure?: (failure: ReadFailure) => void;
+  onRateLimit?: (event: RateLimitEvent) => void;
   /** Adoption planning: every request other than a plain GET read is refused before it reaches the network. */
   readOnly?: boolean;
   /** The Jira Cloud site (config.jira.site); required for a Jira transport, which sends to this origin only. */
@@ -147,7 +149,11 @@ export class Http {
       }
       const date = Date.parse(response.headers.get('date') ?? '');
       if (Number.isFinite(date)) this.clockOffsetMs = date - this.now();
-      if (response.status === 429) this.blockedUntil = Math.max(this.blockedUntil, this.now() + retryAfter(response.headers.get('retry-after'), this.now()));
+      if (response.status === 429) {
+        const waitMs = retryAfter(response.headers.get('retry-after'), this.now());
+        this.blockedUntil = Math.max(this.blockedUntil, this.now() + waitMs);
+        this.options.onRateLimit?.({provider: this.provider, waitMs});
+      }
       return response;
     } catch (error) {
       if (sent) this.failedConnection(error, timeout.aborted);

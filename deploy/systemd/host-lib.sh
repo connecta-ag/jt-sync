@@ -187,7 +187,7 @@ wait_cycle() {
   local since=$1 flow=$2 json result _
   for _ in $(seq 1 24); do
     json=$(as_flow "$flow" status --json 2>/dev/null || true)
-    result=$(printf '%s' "$json" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const c=JSON.parse(s).lastCycle;process.stdout.write(c&&c.status==="complete"&&c.startedAt>process.argv[1]?c.finishedAt:"")}catch{}})' "$since" || true)
+    result=$(printf '%s' "$json" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const since=Date.parse(process.argv[1].endsWith("Z")?process.argv[1]:process.argv[1]+"Z");const d=JSON.parse(s);const c=[d.lastCompletedCycle,d.lastCycle].find(x=>x&&x.status==="complete"&&Date.parse(x.startedAt)>=since);process.stdout.write(c?c.finishedAt:"")}catch{}})' "$since" || true)
     [ -n "$result" ] && { say "first cycle complete at $result (flow $flow)"; return 0; }
     sleep 5
   done

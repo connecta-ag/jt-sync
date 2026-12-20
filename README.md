@@ -105,6 +105,7 @@ node dist/sync/jt-sync.mjs resume --config <path/to/config.json>
 - [docs/migrating-from-unito.md](docs/migrating-from-unito.md) – zero-duplication Unito migration and footer markers
 - [docs/cli.md](docs/cli.md) – engine command-line reference
 - [docs/architecture.md](docs/architecture.md) – runtime topology, write-safety invariants, and sync model
+- [docs/roadmap.md](docs/roadmap.md) – concrete milestones on the road to `v1.0.0`
 - [SECURITY.md](SECURITY.md) – security model and vulnerability reporting
 - [CONTRIBUTING.md](CONTRIBUTING.md) – local setup, guidelines, and PR checklist
 - [CHANGELOG.md](CHANGELOG.md) – release history

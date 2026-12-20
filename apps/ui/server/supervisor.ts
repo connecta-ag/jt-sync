@@ -259,24 +259,31 @@ export class Supervisor {
     }
     Object.assign(m, {state: 'inactive' as ServiceState, crashes: [], stopping: false});
   }
-  /** The last cycle in the state file (read only), or null when there is none yet. */
-  private lastCycle(flow: string): {status?: string; startedAt?: string; finishedAt?: string} | null {
+  /** Completed-cycle candidates in the state file (read only): prefers lastCompletedCycle, falls back to lastCycle. */
+  private completedCycle(flow: string, sinceMs: number): string | null {
     const file = this.stateFile(flow);
     if (!existsSync(file)) return null;
     try {
       const db = new DatabaseSync(file, {readOnly: true});
       try {
-        const row = db.prepare("SELECT value FROM cursors WHERE flow=? AND name='lastCycle'").get(flow) as {value?: string} | undefined;
-        return row?.value ? JSON.parse(row.value) : null;
+        const rows = db.prepare("SELECT name, value FROM cursors WHERE flow=? AND name IN ('lastCompletedCycle', 'lastCycle')").all(flow) as {name: string; value?: string}[];
+        const byName = new Map(rows.map(row => [row.name, row.value]));
+        for (const name of ['lastCompletedCycle', 'lastCycle']) {
+          const raw = byName.get(name);
+          if (!raw) continue;
+          const cycle = JSON.parse(raw) as {status?: string; startedAt?: string; finishedAt?: string};
+          if (cycle?.status === 'complete' && Date.parse(cycle.startedAt ?? '') >= sinceMs) return cycle.finishedAt ?? cycle.startedAt!;
+        }
+        return null;
       } finally { db.close(); }
     } catch { return null; }
   }
-  /** Waits for a cycle that started after since and completed (wait_cycle of the systemd scripts). */
+  /** Waits for a cycle that started at or after since and completed (wait_cycle of the systemd scripts). */
   private async waitCycle(flow: string, since: string): Promise<string | null> {
-    const deadline = Date.now() + (this.options.cycleWaitMs ?? 120_000);
+    const sinceMs = Date.parse(since), deadline = Date.now() + (this.options.cycleWaitMs ?? 120_000);
     for (;;) {
-      const cycle = this.lastCycle(flow);
-      if (cycle?.status === 'complete' && (cycle.startedAt ?? '') > since) return cycle.finishedAt ?? cycle.startedAt!;
+      const finished = this.completedCycle(flow, sinceMs);
+      if (finished) return finished;
       if (!this.running(flow) || Date.now() >= deadline) return null;
       await sleep(this.options.cyclePollMs ?? 2_000);
     }

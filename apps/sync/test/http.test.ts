@@ -7,6 +7,12 @@ import { Http, retryAfter, type RateLimitEvent } from '../http.ts';
 import { createRuntime } from '../runtime.ts';
 import { fixture, json } from './fixture.ts';
 
+/** A fake clock so a rate wait advances time instead of spinning against the real Date.now(). */
+function fakeClock() {
+  let time = 0;
+  return {now: () => time, sleep: async (ms: number) => { time += ms; }};
+}
+
 test('Read 429 honors Retry-After and all requests have fixed spacing', async () => {
   let time = 0;
   const starts: number[] = [];
@@ -24,7 +30,7 @@ test('Read 429 honors Retry-After and all requests have fixed spacing', async ()
 test('Trello transport errors and HTTP errors never reveal secrets or URLs', async () => {
   for (const response of ['network', 'http'] as const) {
     const http = new Http('trello', {key: 'unit-sensitive-key', token: 'unit-sensitive-token'}, {
-      sleep: async () => {},
+      ...fakeClock(),
       fetch: async () => {
         if (response === 'network') throw new Error('https://api.trello.com/?key=unit-sensitive-key&token=unit-sensitive-token');
         return json({message: 'unit-sensitive-key unit-sensitive-token'}, 403);
@@ -41,7 +47,7 @@ test('Trello transport errors and HTTP errors never reveal secrets or URLs', asy
 test('Redirect following is disabled and credentials cannot be routed to another host', async () => {
   let calls = 0;
   const http = new Http('trello', {key: 'unit-key', token: 'unit-token'}, {
-    sleep: async () => {}, fetch: async (_url, init) => { calls++; assert.equal(init?.redirect, 'error'); return json({}); }
+    ...fakeClock(), fetch: async (_url, init) => { calls++; assert.equal(init?.redirect, 'error'); return json({}); }
   });
   await http.read('/1/members/me');
   await assert.rejects(http.read('//elsewhere.invalid/1/members/me'));
@@ -75,7 +81,7 @@ test('HTTP 429 invokes onRateLimit and createRuntime logs the wait without leaki
   const events: RateLimitEvent[] = [];
   let calls = 0;
   const http = new Http('trello', {key: 'unit-key-secret', token: 'unit-token-secret'}, {
-    sleep: async () => {},
+    ...fakeClock(),
     onRateLimit: event => events.push(event),
     fetch: async () => (++calls === 1 ? json({}, 429, {'Retry-After': '3'}) : json({ok: true}))
   });
@@ -92,7 +98,7 @@ test('HTTP 429 invokes onRateLimit and createRuntime logs the wait without leaki
   let jiraCalls = 0;
   const runtime = createRuntime(f.config, f.store, {
     log: line => logs.push(line),
-    sleep: async () => {},
+    ...fakeClock(),
     fetch: async () => (++jiraCalls === 1 ? json({}, 429, {'Retry-After': '7'}) : json({issues: []}))
   });
   await runtime.jira!.issues();

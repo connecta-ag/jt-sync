@@ -34,6 +34,7 @@ Other commands:
 - `pnpm typecheck` – TypeScript, no output files
 - `pnpm sync:test` – engine tests (`apps/sync/test/`)
 - `pnpm ui:test` – builds the UI, then runs the UI server tests (`apps/ui/test/`)
+- `pnpm ui:test:only` – runs the UI server tests against the existing `dist/ui/` build, without rebuilding
 - `pnpm build` – builds both bundles and the web app into `dist/`
 - `pnpm start` – runs the built server (`node dist/ui/server.mjs`)
 - `pnpm sync <command> --config FILE` – runs the engine CLI from source

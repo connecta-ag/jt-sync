@@ -1,6 +1,6 @@
 ---
 title: Testing and verification gates
-summary: Which checks to run while authoring (pnpm verify:changed) and before merging, the Web UI unit and browser smoke tests, visual review, and how CI skips jobs.
+summary: Which checks to run while authoring (pnpm verify:changed) and before merging, Web UI unit and smoke tests, advisory Bombadil exploration, visual review, and CI job skipping.
 ---
 
 # Testing and verification gates
@@ -56,8 +56,25 @@ pnpm test && pnpm build && node dist/sync/jt-sync.mjs check-config --config docs
 - **Browser smoke suite:** `pnpm ui:smoke` builds the UI, then `pnpm ui:smoke:only` runs `apps/ui/smoke/ui.smoke.test.ts` in headless Chromium (Playwright, `node:test`) in about 10 seconds. Install the browser once with `pnpm exec playwright install chromium`.
   - `apps/ui/smoke/harness.ts` serves the built `dist/ui/web/` through the real `createHandler` and its strict CSP on `127.0.0.1:0`, with a fresh seeded temp dir, the simulated providers and action helper of `apps/ui/test/` (no delays), and a loopback webhook receiver. It is test-only: `bundle.test.ts` keeps it out of `dist/ui/server.mjs`.
   - Suite A visits `/`, `/flows/demo`, `/flows/demo/settings`, `/flows/new`, `/credentials`, `/alerts`, and `/setup` at 1440×900 and 390×844 in light and dark mode. Each visit fails on a CSP header whose `style-src` or `script-src` is anything but `'self'`, a `console.error`, a page error, a CSP violation, an HTTP 4xx/5xx response, a `style` attribute, horizontal overflow, or a missing `main` heading.
-  - Suite B walks four journeys by role, label, and text, without fixed sleeps: pause and resume a flow across a reload, apply a settings change through `update-config`, onboard the unsynced ACME board through dry run and activation, and check credentials (fingerprints, no secret in DOM or API responses) and alerts (a loopback webhook saved masked, a test alert delivered).
+  - Suite B walks five journeys by role, label, and text, without fixed sleeps: pause and resume a flow across a reload, apply a settings change through `update-config`, onboard the unsynced ACME board through dry run and activation, and check credentials (fingerprints, no secret in DOM or API responses) and alerts (a loopback webhook saved masked, a test alert delivered), and revisit settings after a configuration change made while away (no stale draft).
   - A new check must fail on an injected fault (an inline `<style>`, an overflowing element, a broken route) before you rely on it; revert the fault afterwards.
+
+## Advisory exploration (Bombadil)
+
+`pnpm explore` (60 s at 1440×900) and `pnpm explore:mobile` (60 s at 390×844) build the UI and run [Bombadil](https://github.com/antithesishq/bombadil) (`@antithesishq/bombadil`, exact-pinned devDependency) against one promise: editing a flow's settings or switching flows while a discovery read or a `start`, `stop` or `update-config` job of another flow is in flight never overwrites the current edits, shows Flow A's state on Flow B, or leaves a dialog or control stuck. Local and advisory only: never in `pnpm test`, `verify:changed` or CI.
+
+| Change | Run |
+|---|---|
+| Meaningful async or interaction change in `apps/ui/web/` | `pnpm explore` |
+| Responsive layout or shared primitive (`ui.tsx`, `Select.tsx`, `index.css`) | also `pnpm explore:mobile` |
+| Backend, docs or CSS-only | none |
+
+- **Fixture:** `apps/ui/test/explore-fixture.ts` serves the built app through the real `createHandler` and its CSP on `127.0.0.1:0` against a fresh seeded temp dir with distinct per-flow settings, the simulated providers and the simulated action helper. Its test-only `/__explore/*` routes hold one Flow A response until the spec releases it (or 10 s pass) and serve facts read from the seeded files. Outbound fetch reaches loopback only. `scripts/explore.mjs` takes no target URL and checks the fixture's health and run nonce before starting Bombadil.
+- **Spec:** `apps/ui/explore/spec.ts` guides one discovery race and one action race (`probes.ts`: hold Flow A, open Flow B through the app's links, type a generated edit, release, compare every settings section with the facts), then explores freely (clicks, typing, Back/Forward, reload, Escape, scrolling) with repeated checks and further races. Properties: Bombadil's defaults (uncaught exceptions, unhandled rejections, console errors, HTTP errors), heading matches the route, job panels belong to the flow, typed edits survive, one dialog at a time, in-flight work settles within 20 s, no horizontal overflow.
+- **Outcomes** (`.local/explore/<run-id>/summary.json`, exit code): `pass` (0) when the trace is readable, nothing failed and every required observation occurred: both overlaps seen by the fixture, each held response released after Flow B was opened, Flow B's heading, ID and settings matched the facts after each race, at least 10 free actions and one repeated check. `incomplete` (3) names the missing observations; `violation` (2) keeps the property, state and expected versus actual values, plus any API answer of 400 or above outside the narrow expected list in `scripts/explore.mjs`; `runner_failure` (1) is a Bombadil, fixture or trace error.
+- **Artifacts:** `.local/explore/<run-id>/` (gitignored) holds `summary.json`, `trace.bin` (screenshots, about 5 to 20 MB per minute), `run.log` and the fixture's `events.ndjson`. Each run prunes older runs to the last 5 or 1 GB, whichever is smaller, never a `violation` whose summary says `"finding": "open"`; set `"closed"` once it is investigated.
+- **Findings:** inspect with `pnpm exec bombadil browser inspect .local/explore/<run-id>/trace.bin`, then reduce a confirmed defect to a deterministic test in `apps/ui/smoke/ui.smoke.test.ts` that fails before the fix (the settings revisit test came from this explorer). A clean run does not close a finding.
+- **Calibration:** a change to the spec must still fail on an injected duplicate dialog, on Flow A's discovery result applied to Flow B, and report `incomplete` with a required race disabled; revert the faults afterwards.
 
 ## Visual review (`verify-change`)
 

@@ -111,6 +111,33 @@ describe('Suite B: operator journeys', () => {
     } finally { await context.close(); }
   });
 
+  // Found by pnpm explore: an update-config that finished after the settings page was left seeded the next visit's
+  // draft from the cached configuration, showing the old values as "Unsaved changes" (Review then failed with 409).
+  test('settings revisit: a configuration installed while away is shown, not a stale draft', async () => {
+    const { context, page, problems } = await open();
+    try {
+      await page.goto(host.base + '/flows/demo/settings');
+      await page.getByText('No changes').waitFor();
+      await page.getByRole('link', { name: 'Demo Board', exact: true }).click();
+      await page.getByRole('heading', { level: 1, name: /^Demo Board/ }).waitFor();
+      const installed = await (await fetch(`${host.base}/api/v1/flows/demo/config`)).json() as { version: string; config: { pollIntervalMs: number } };
+      const accepted = await fetch(`${host.base}/api/v1/flows/demo/config`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: host.base },
+        body: JSON.stringify({ version: installed.version, config: { ...installed.config, pollIntervalMs: 300_000 } }) });
+      assert.equal(accepted.status, 202);
+      const { jobId } = await accepted.json() as { jobId: string };
+      let status = 'running';
+      for (const deadline = Date.now() + 5_000; status === 'running' && Date.now() < deadline; await new Promise(done => setTimeout(done, 50)))
+        status = (await (await fetch(`${host.base}/api/v1/jobs/${jobId}`)).json() as { status: string }).status;
+      assert.equal(status, 'succeeded');
+      await page.getByRole('link', { name: 'Settings' }).click();
+      await page.getByText('No changes').waitFor();
+      const fiveMinutes = page.getByRole('radiogroup', { name: 'Poll interval' }).getByRole('radio', { name: '5 min' });
+      assert.equal(await fiveMinutes.isChecked(), true);
+      assert.equal(await page.getByText('Unsaved changes').count(), 0);
+      assert.deepEqual(problems, []);
+    } finally { await context.close(); }
+  });
+
   test('onboarding wizard: unsynced board and project, dry run, activate, listed on the overview', async () => {
     const { context, page, problems } = await open();
     try {

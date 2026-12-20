@@ -36,7 +36,8 @@ export function FlowSettingsPage({ flow }: { flow: string }) {
   // Discovery results are applied with a functional update; their notes come from the same pure function on the latest draft.
   const latest = useRef(draft);
   latest.current = draft;
-  useEffect(() => { if (data && !draft) setDraft(structuredClone(data.config)); }, [data, draft]);
+  // The draft starts from the configuration read on this visit, not from a cached one that a job may have replaced.
+  useEffect(() => { if (data && !draft && !query.isFetching && !query.isError) setDraft(structuredClone(data.config)); }, [data, draft, query.isFetching, query.isError]);
   const dirty = !!data && !!draft && canonical(draft) !== canonical(data.config);
   useEffect(() => {
     if (!dirty) return;
@@ -45,7 +46,7 @@ export function FlowSettingsPage({ flow }: { flow: string }) {
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
 
-  if (query.isPending) return <div className="space-y-6"><Skeleton className="h-16" /><Skeleton className="h-96" /></div>;
+  if (query.isPending || (!draft && query.isFetching)) return <div className="space-y-6"><Skeleton className="h-16" /><Skeleton className="h-96" /></div>;
   if (query.isError || !data) {
     return query.error instanceof ApiFailure && query.error.status === 404
       ? <Card><Empty>No flow named “{flow}”. <InternalLink to="/" className={textLink}>Back to all flows</InternalLink></Empty></Card>

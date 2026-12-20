@@ -37,3 +37,7 @@ This checklist tracks what remains before tagging `v1.0.0`.
 ### 5. v1.0.0 stability freeze
 - [ ] Freeze `config.json` and SQLite state schema v1 semantics and document upgrade guarantees in [CHANGELOG.md](../CHANGELOG.md).
 - [ ] Tag `v1.0.0` and publish release notes.
+
+## Post-v1 ideas
+
+- **Self-hosted alert targets:** explore first-class support (or lightweight bridge templates) for self-hosted push/notification tools such as `ntfy`, `Gotify`, or `Pushover` alongside generic Slack/Mattermost JSON webhooks.

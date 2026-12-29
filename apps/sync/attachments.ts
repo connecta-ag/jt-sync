@@ -2,6 +2,7 @@ import { footerFieldsOf } from './footer-fields.ts';
 import type { CycleContext } from './engine.ts';
 import { appendAdf, appendMarkdown, canonicalUrl, FooterError, footerOptions, type AttachmentLink, type FooterOptions } from './footer.ts';
 import { cardLink, issueLink, loadPair, perPair, remember } from './pair-records.ts';
+import { jiraQuietly } from './quiet.ts';
 import { ProviderError } from './http.ts';
 import type { Pair } from './store.ts';
 
@@ -42,7 +43,7 @@ async function syncPair(c: CycleContext, pair: Pair): Promise<void> {
     }
     const description = appendAdf(issue.fields.description, cardLink(card, fo), onCard, fo);
     if (JSON.stringify(description) !== JSON.stringify(issue.fields.description)) {
-      const result = await jira.setDescription(issue.id, description, {pair: pair.id, expected: issue.fields.description, footerLink: cardLink(card, fo), footerAttachments: onCard});
+      const result = await jiraQuietly(c, quiet => jira.setDescription(issue.id, description, {pair: pair.id, expected: issue.fields.description, footerLink: cardLink(card, fo), footerAttachments: onCard, ...(quiet ? {quiet} : {})}));
       if (!result.sent) return;
       issue = remember(c, await jira.issue(issue.id));
       if (JSON.stringify(issue.fields.description) !== JSON.stringify(description)) throw new FooterError('Attachment footer read-back differs');

@@ -2,6 +2,7 @@ import type { CycleContext } from '../engine.ts';
 import { appendAdf, appendMarkdown, footerOptions, parseAdf, parseMarkdown, FooterError } from '../footer.ts';
 import { syncField } from '../field-sync.ts';
 import { changedAt, cardLink, issueLink, loadPair, perPair, remember } from '../pair-records.ts';
+import { jiraQuietly } from '../quiet.ts';
 import type { Pair } from '../store.ts';
 import { cardTitle, humanTitle, validTitle } from '../title.ts';
 
@@ -51,7 +52,7 @@ async function syncPair(c: CycleContext, pair: Pair): Promise<void> {
     }
     const description = appendAdf(issue.fields.description, cardLink(card, fo), undefined, fo);
     if (JSON.stringify(description) !== JSON.stringify(issue.fields.description)) {
-      const response = await jira.setDescription(issue.id, description, {pair: pair.id, oldValue: issue.fields.description, expected: issue.fields.description, footerLink: cardLink(card, fo)});
+      const response = await jiraQuietly(c, quiet => jira.setDescription(issue.id, description, {pair: pair.id, oldValue: issue.fields.description, expected: issue.fields.description, footerLink: cardLink(card, fo), ...(quiet ? {quiet} : {})}));
       if (!response.sent) return;
       if (!parseAdf(remember(c, await jira.issue(issue.id)).fields.description, fo).some(link => link.owned && link.id === card.id)) throw new FooterError('Issue footer read-back differs');
     }

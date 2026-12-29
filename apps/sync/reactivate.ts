@@ -11,7 +11,7 @@ import { humanTitle } from './title.ts';
 import { customKey, customValues } from './fields/custom-fields.ts';
 import { cardDate } from './fields/due.ts';
 import { labelMap, labelValues } from './fields/labels.ts';
-import { mappedMembers } from './fields/people.ts';
+import { mappedMembers, ownerMember, ownerOption } from './fields/people.ts';
 
 /** The current value of each field on both sides; a field that cannot be read keeps its old baseline. */
 export function currentValues(config: SyncConfig, card: TrelloCard, issue: JiraIssue): Record<string, {trello: unknown; jira: unknown}> {
@@ -35,7 +35,8 @@ export async function reactivatePair(config: SyncConfig, store: Store, runtime: 
   const card = await trello.card(pair.card_id), issue = await jira.issue(pair.issue_id);
   const values = currentValues(config, card, issue);
   // FT3 fields: people is one agreed state; labels and due date keep each side as its own baseline.
-  const people = {members: mappedMembers(config.users, card.idMembers ?? []), assignee: issue.fields.assignee?.accountId ?? null};
+  const people = {members: mappedMembers(config.users, card.idMembers ?? []), assignee: issue.fields.assignee?.accountId ?? null,
+    ...(config.owner ? {owner: ownerMember(config.users, config.owner, ownerOption(card, config.owner))} : {})};
   const labels = labelValues(labelMap(config, await trello.labels()), card, issue, !!config.labels?.createMissingBoardLabels);
   Object.assign(values, {people: {trello: people, jira: people}, labels: {trello: labels.trello, jira: labels.jira}, due: {trello: cardDate(config, card), jira: issue.fields.duedate ?? null}});
   if (config.customFields?.length) {

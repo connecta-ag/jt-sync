@@ -3,7 +3,7 @@ import { canonicalUrl, footerOptions, type Adf, type FooterOptions } from './foo
 import { adoptMarked, cardFooters, foreignCardFooters, issueFooters, type FooterInfo } from './adopt-footer.ts';
 export { cardFooters, issueFooters, type FooterInfo } from './adopt-footer.ts';
 import { cardTitle, humanTitle, validTitle } from './title.ts';
-import { bodyMarkdown, cardBody, descriptionHold, issueBody, sameBlocks, type Body } from './fields/description.ts';
+import { bodyMarkdown, cardBody, descriptionHold, issueBody, mediaEquivalent, sameBlocks, type Body } from './fields/description.ts';
 import { statusValues } from './fields/status.ts';
 import { decidePeople } from './fields/people.ts';
 import { labelMap, labelValues, ruleLabel, sameSet } from './fields/labels.ts';
@@ -48,13 +48,33 @@ export interface ClassifiedRecord {
   /** Paired records (mutual or repairable): the counterpart's key or short link. */
   pairWith?: string;
 }
-export interface MutualPair { card: AdoptCard; issue: AdoptIssue; kind: 'mutual' | 'repairable'; evidence?: string }
+export interface MutualPair {
+  card: AdoptCard; issue: AdoptIssue; kind: 'mutual' | 'repairable'; evidence?: string;
+  /** Rule (c) only: the key the card's legacy footer still names, proven stale on this read. */
+  staleFooter?: string;
+}
 
 export const cardUrl = (card: Pick<AdoptCard, 'shortLink'>) => `https://trello.com/c/${card.shortLink}`;
 export const issueUrl = (site: string, key: string) => `${site}/browse/${key}`;
 export function titleKey(name: string, separator: string): string | undefined {
   return name.match(new RegExp(`^([A-Z][A-Z0-9_]*-\\d+)${separator.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))?.[1];
 }
+/**
+ * A card title that starts with another key of the pair's own project (`PROJ-1385 ⁃ Title` on the card of PROJ-1556,
+ * left from the card it was copied from). The engine's title rule strips only the pair's own key, so it would read the
+ * foreign key as human text; the adoption takes the part after it as the title.
+ */
+export function foreignPrefix(name: string, key: string, separator: string): {key: string; human: string} | undefined {
+  const tk = titleKey(name, separator), project = (k: string) => k.slice(0, k.lastIndexOf('-'));
+  if (!tk || tk === key || project(tk) !== project(key)) return undefined;
+  const human = name.slice(tk.length + separator.length);
+  return validTitle(human) ? {key: tk, human} : undefined;
+}
+/** The evidence sentences of the repair rules that adopt-apply states again from its direct read. */
+export const evidenceText = {
+  stale: (named: string, key: string) => `the card footer still names ${named}, a leftover from the card it was copied from; its title carries ${key} and ${key} links back to it`,
+  foreign: (foreign: string, key: string) => `the card title starts with ${foreign}, the key of another issue: the part after it is taken as the title and the prefix becomes ${key}`
+};
 
 export function classify(input: AdoptionInput, opts: FooterOptions = inputFooter(input)): {cards: ClassifiedRecord[]; issues: ClassifiedRecord[]; pairs: MutualPair[]} {
   const byKey = new Map(input.issues.map(issue => [issue.key, issue]));
@@ -62,7 +82,8 @@ export function classify(input: AdoptionInput, opts: FooterOptions = inputFooter
   // A moved issue keeps answering under its old key; a resolved key in this project is the same record.
   const issueFor = (key: string) => byKey.get(key) ?? (input.resolved.jira[key]?.projectId === input.project.id ? byKey.get(input.resolved.jira[key]!.key) : undefined);
   const cardFor = (short: string) => byShort.get(short) ?? (input.resolved.trello[short]?.idBoard === input.board.id ? byShort.get(input.resolved.trello[short]!.shortLink) : undefined);
-  const cardTargets = new Map(input.cards.map(card => [card.id, [...new Set(cardFooters(card.desc, opts).map(f => f.target))]]));
+  const footersOf = new Map(input.cards.map(card => [card.id, cardFooters(card.desc, opts)]));
+  const cardTargets = new Map(input.cards.map(card => [card.id, [...new Set(footersOf.get(card.id)!.map(f => f.target))]]));
   const issueTargets = new Map(input.issues.map(issue => [issue.id, [...new Set(issueFooters(issue.description, opts).map(f => f.target))]]));
   const claimsOnIssue = new Map<string, string[]>(), claimsOnCard = new Map<string, string[]>();
   for (const card of input.cards) for (const target of cardTargets.get(card.id)!) { const issue = issueFor(target); if (issue) claimsOnIssue.set(issue.id, [...claimsOnIssue.get(issue.id) ?? [], card.id]); }
@@ -73,13 +94,90 @@ export function classify(input: AdoptionInput, opts: FooterOptions = inputFooter
   const shortOfCard = new Map(input.cards.map(card => [card.id, card.shortLink]));
   const titled = new Map<string, string[]>();
   for (const card of input.cards) { const tk = titleKey(card.name, sep); if (tk) titled.set(tk, [...titled.get(tk) ?? [], card.id]); }
+  const notLast = (card: AdoptCard, issue: AdoptIssue) => [!footersOf.get(card.id)!.at(-1)!.last && 'the card footer', !issueFooters(issue.description, opts).at(-1)!.last && 'the issue footer'].filter(Boolean);
 
-  const cards = input.cards.map((card): ClassifiedRecord => {
+  // The issue's own link decides. When issue X's footer names exactly one card T, T's footer names only X and no other
+  // issue names T, the two name each other, whatever other cards name X in their footers or carry its key in their
+  // titles. Those links are claims from one side only: they make neither T nor X ambiguous, and their cards are
+  // classified on their own (rule (c), or unadopted).
+  // One exception: T is archived and an open card names X too (and is not proven to belong elsewhere). The work may
+  // have moved to the open card, and adopting (T, X) would take X away from it: that shape stays ambiguous.
+  const closedCard = new Map(input.cards.map(card => [card.id, card.closed]));
+  const linked = new Map<string, AdoptCard>(), linkedIssue = new Map<string, string>();
+  for (const issue of input.issues) {
+    const targets = issueTargets.get(issue.id)!, card = targets.length === 1 ? cardFor(targets[0]) : undefined;
+    if (!card) continue;
+    const back = cardTargets.get(card.id)!;
+    if (back.length !== 1 || issueFor(back[0])?.id !== issue.id || (claimsOnCard.get(card.id) ?? []).length !== 1) continue;
+    linked.set(issue.id, card); linkedIssue.set(card.id, issue.id);
+  }
+  /** The card whose mutual link with this issue stands against every other claim; read again as stale claims fall away. */
+  const core = (issueId: string): AdoptCard | undefined => {
+    const card = linked.get(issueId);
+    return card && !(card.closed && (claimsOnIssue.get(issueId) ?? []).some(id => id !== card.id && !closedCard.get(id))) ? card : undefined;
+  };
+
+  // Rule (c): a card whose one legacy footer names issue X, while its title carries the key of issue K, K's footer names
+  // this card, and nobody else claims either. The footer is a leftover of the card it was copied from: the card pairs
+  // with K, and its link no longer counts as a claim on X. A claim proven stale may free the K of another card (a copy
+  // of a copy), so the proof runs until nothing new is found; it only ever removes claims of cards paired elsewhere,
+  // so each pass can only add proofs and the result does not depend on the order of the cards.
+  // For a card that looks like this (its footer names one issue, its title another) the answer is the proof, or the
+  // part of it that is missing, in words for the report; undefined for any other card.
+  const stale = new Map<string, {issue: AdoptIssue; named: string}>();
+  const staleProof = (card: AdoptCard): {issue: AdoptIssue; named: string} | string | undefined => {
+    if (foreignCardFooters(card.desc, opts).length) return undefined;
+    const footers = footersOf.get(card.id)!, tk = titleKey(card.name, sep);
+    if (footers.length !== 1 || !tk || tk === footers[0].target) return undefined;
+    const issue = byKey.get(tk), named = issueFor(footers[0].target);
+    if (issue && named?.id === issue.id) return undefined;
+    if (!issue) return `${tk} is not an issue of this project`;
+    if (footers[0].owned) return `the footer naming ${footers[0].target} is the engine's own, not a leftover`;
+    if (issue.security) return `${tk} has a security level`;
+    // X must be an issue of this project that was read and that belongs to another card of the board: an X that names
+    // nobody may be this card's real issue (the card was pointed to X and its title never followed).
+    if (!named) return `${footers[0].target} is outside the project or cannot be read, so what it links is unknown`;
+    const owner = issueTargets.get(named.id)!, ownerCard = owner.length === 1 ? cardFor(owner[0]) : undefined;
+    if (!owner.length) return `${footers[0].target}, which the footer names, links no card, so this card may belong to it`;
+    if (owner.length > 1) return `${footers[0].target}, which the footer names, links several cards`;
+    if (!ownerCard) return `${footers[0].target}, which the footer names, links a card outside the board, so this card may belong to it`;
+    const back = issueTargets.get(issue.id)!, linked = back.length === 1 ? cardFor(back[0]) : undefined;
+    if (!back.length) return `${tk} has no footer link`;
+    if (back.length > 1) return `${tk} links several cards`;
+    if (linked?.id !== card.id) return `${tk} does not link back to this card (it links ${linked ? `card ${linked.shortLink}` : 'a card outside the board'})`;
+    const alsoLinking = (claimsOnCard.get(card.id) ?? []).filter(id => id !== issue.id);
+    if (alsoLinking.length) return `this card is also linked by ${alsoLinking.map(id => keyOfIssue.get(id)).join(', ')}`;
+    const rivals = claimsOnIssue.get(issue.id) ?? [];
+    if (rivals.length) return `${tk} is also named by the footer of ${rivals.map(id => shortOfCard.get(id)).join(', ')}`;
+    // A title claim does not count from a card that is proven to belong to another issue (the two name each other).
+    const sameTitle = titled.get(tk)!.filter(id => id !== card.id && !(linkedIssue.has(id) && core(linkedIssue.get(id)!)));
+    if (sameTitle.length) return `${tk} is also named by the title of ${sameTitle.map(id => shortOfCard.get(id)).join(', ')}`;
+    return {issue, named: footers[0].target};
+  };
+  for (let found = true; found; ) {
+    found = false;
+    for (const card of input.cards) {
+      const proof = stale.has(card.id) ? undefined : staleProof(card);
+      if (!proof || typeof proof === 'string') continue;
+      stale.set(card.id, proof); found = true;
+      const named = issueFor(proof.named)!;
+      claimsOnIssue.set(named.id, claimsOnIssue.get(named.id)!.filter(id => id !== card.id));
+    }
+  }
+
+  const classifyCard = (card: AdoptCard): ClassifiedRecord => {
     const targets = cardTargets.get(card.id)!, tk = titleKey(card.name, sep);
     const foreign = foreignCardFooters(card.desc, opts);
     const base = {provider: 'trello' as const, id: card.id, ref: card.shortLink, title: card.name, url: cardUrl(card), archived: card.closed, links: targets, ...(tk ? {titleKey: tk} : {})};
     const prefix = (key: string) => ({titlePrefix: !tk ? 'none' as const : tk === key ? 'agrees' as const : 'other key' as const});
     if (foreign.length) return {...base, class: 'outside', detail: `links ${foreign.join(', ')} on another Jira site`};
+    const proof = stale.get(card.id);
+    if (proof) {
+      const moved = notLast(card, proof.issue);
+      const evidence = evidenceText.stale(proof.named, proof.issue.key) + (moved.length ? `; ${moved.join(' and ')} ${moved.length > 1 ? 'are' : 'is'} not the last block` : '');
+      pairs.push({card, issue: proof.issue, kind: 'repairable', evidence, staleFooter: proof.named});
+      return {...base, titlePrefix: 'agrees', class: 'repairable', detail: evidence, pairWith: proof.issue.key};
+    }
     if (!targets.length && (claimsOnCard.get(card.id) ?? []).length > 1) return {...base, class: 'ambiguous', detail: `no footer, but linked by several issues: ${claimsOnCard.get(card.id)!.map(id => keyOfIssue.get(id)).join(', ')}`};
     if (!targets.length) {
       // Rule (a): only the issue links; the card has no footer and its title carries that issue's key; nobody else claims either.
@@ -101,15 +199,30 @@ export function classify(input: AdoptionInput, opts: FooterOptions = inputFooter
       const resolved = input.resolved.jira[targets[0]];
       return {...base, ...prefix(targets[0]), class: 'outside', detail: resolved ? `links ${targets[0]}, an issue of another project` : `links ${targets[0]}, which cannot be read (deleted, moved or no access)`};
     }
-    const others = (claimsOnIssue.get(issue.id) ?? []).filter(id => id !== card.id);
-    if (others.length) return {...base, ...prefix(issue.key), class: 'ambiguous', detail: `${issue.key} is also linked by ${others.map(id => shortOfCard.get(id)).join(', ')}`};
+    // The issue and another card name each other: this card's link is a claim from one side only.
+    const mate = core(issue.id);
+    if (mate && mate.id !== card.id) {
+      // An issue that names this card is said by name: "never got its own issue" would invite a duplicate.
+      const namedBy = claimants.map(id => keyOfIssue.get(id)!);
+      const detail = tk !== issue.key ? `only the card links: ${issue.key} and card ${mate.shortLink} link each other${namedBy.length && namedBy[0] !== tk ? `; ${namedBy[0]} links this card` : ''}`
+        : namedBy.length ? `footer and title still name ${issue.key}, which links back to ${mate.shortLink}; ${namedBy[0]} links this card`
+        : `a copy that never got its own issue: footer and title still name ${issue.key}, which links back to ${mate.shortLink}`;
+      return {...base, ...prefix(issue.key), class: 'oneSided', detail};
+    }
+    const others = mate ? [] : (claimsOnIssue.get(issue.id) ?? []).filter(id => id !== card.id);
+    if (others.length) {
+      const named = linked.get(issue.id);
+      const archived = named ? `; ${issue.key} links back to ${named.id === card.id ? 'this card' : `card ${named.shortLink}`}, which is archived, while an open card links it too` : '';
+      return {...base, ...prefix(issue.key), class: 'ambiguous', detail: `${issue.key} is also linked by ${others.map(id => shortOfCard.get(id)).join(', ')}${archived}`};
+    }
     if (issue.security) return {...base, ...prefix(issue.key), class: 'security', detail: `links ${issue.key}, which has a security level (skipped by rule 8)`};
     const back = issueTargets.get(issue.id)!.map(cardFor);
     if (back.length === 1 && back[0]?.id === card.id && (claimsOnCard.get(card.id) ?? []).length === 1) {
       // Rule (b): both link each other, but a footer is not the last block of its description.
-      const notLast = [!cardFooters(card.desc, opts).at(-1)!.last && 'the card footer', !issueFooters(issue.description, opts).at(-1)!.last && 'the issue footer'].filter(Boolean);
-      if (notLast.length) {
-        const evidence = `both link each other, but ${notLast.join(' and ')} ${notLast.length > 1 ? 'are' : 'is'} not the last block`;
+      // Rule (d): both link each other, but the card title starts with another key of the project.
+      const moved = notLast(card, issue), foreign = foreignPrefix(card.name, issue.key, sep);
+      if (moved.length || foreign) {
+        const evidence = 'both link each other, but ' + [moved.length && `${moved.join(' and ')} ${moved.length > 1 ? 'are' : 'is'} not the last block`, foreign && evidenceText.foreign(foreign.key, issue.key)].filter(Boolean).join('; ');
         pairs.push({card, issue, kind: 'repairable', evidence});
         return {...base, ...prefix(issue.key), class: 'repairable', detail: evidence, pairWith: issue.key};
       }
@@ -118,6 +231,11 @@ export function classify(input: AdoptionInput, opts: FooterOptions = inputFooter
     }
     const why = !back.length ? `${issue.key} has no footer link` : back.some(other => other && other.id !== card.id) ? `${issue.key} links another card` : `${issue.key} links a card outside the board`;
     return {...base, ...prefix(issue.key), class: 'oneSided', detail: `only the card links: ${why}`};
+  };
+  const cards = input.cards.map((card): ClassifiedRecord => {
+    const record = classifyCard(card), missing = record.pairWith ? undefined : staleProof(card);
+    // A card whose footer names one issue and whose title names another, and that is not paired: say what is missing.
+    return typeof missing === 'string' ? {...record, detail: `${record.detail}; not paired with ${titleKey(card.name, sep)}, which the title names: ${missing}`} : record;
   });
   const paired = new Map(pairs.map(pair => [pair.issue.id, pair]));
   const issues = input.issues.map((issue): ClassifiedRecord => {
@@ -272,13 +390,18 @@ export function comparePair(input: AdoptionInput, config: SyncConfig, pair: Mutu
   const push = (field: string, state: FieldResult['state'], trello?: string, jira?: string, note?: string) =>
     results.push({field, state, ...(trello !== undefined ? {trello} : {}), ...(jira !== undefined ? {jira} : {}), ...(state === 'different' ? {newer} : {}), ...(note ? {note} : {})});
 
-  const ct = humanTitle(card.name, issue.key, sep), jt = issue.summary;
-  if (!validTitle(ct) || !validTitle(jt)) push('title', 'unreadable', short(ct), short(jt), 'empty, multiline or longer than 255 characters');
-  else push('title', ct === jt ? 'equal' : 'different', short(ct), short(jt));
+  // A foreign key in front of the title is not human text: the part after it is compared (rule (d)).
+  const foreign = foreignPrefix(card.name, issue.key, sep);
+  const ct = foreign?.human ?? humanTitle(card.name, issue.key, sep), jt = issue.summary;
+  // The engine reads the whole card title, foreign key included: longer than 255 characters, it would hold the title.
+  const tooLong = !!foreign && !validTitle(card.name);
+  if (tooLong) push('title', 'unreadable', short(ct), short(jt), foreignTitleLong(foreign!.key));
+  else if (!validTitle(ct) || !validTitle(jt)) push('title', 'unreadable', short(ct), short(jt), 'empty, multiline or longer than 255 characters');
+  else push('title', ct === jt ? 'equal' : 'different', short(ct), short(jt), foreign && ct !== jt ? foreignTitleHold(foreign.key, !!titleKey(jt, sep)) : undefined);
 
   try {
     const fo = inputFooter(input), t = adoptedCardBody(card.desc, fo), j = adoptedIssueBody(issue.description, fo);
-    if (sameBlocks(t.blocks, j.blocks)) push('description', 'equal');
+    if (sameBlocks(t.blocks, j.blocks) || mediaEquivalent(t, j)) push('description', 'equal');
     else {
       const diff = firstDifference(bodyMarkdown(t.blocks), bodyMarkdown(j.blocks));
       const holds = (['jira', 'trello'] as const).map(target => descriptionHold({kind: 'write', target, value: target === 'jira' ? t.blocks : j.blocks}, t, j));
@@ -321,13 +444,23 @@ export function comparePair(input: AdoptionInput, config: SyncConfig, pair: Mutu
       mapping.jiraClearable === false && v.trello === null && v.jira !== null ? 'Jira value cannot be cleared: Trello leads keeps the Jira value' : undefined);
   }
   return {card: card.shortLink, issue: issue.key, cardUrl: cardUrl(card), issueUrl: issueUrl(input.site, issue.key), title: short(ct, 120), newer, fields: results,
-    prefixRestore: card.name !== cardTitle(ct, issue.key, sep)};
+    // With a foreign key the prefix is written only when the titles are equal after it; every other case is a title write or a hold.
+    prefixRestore: foreign ? !tooLong && ct === jt : card.name !== cardTitle(ct, issue.key, sep)};
 }
+
+/**
+ * A differing title under a foreign key: the engine can only send the whole card title to Jira, key included, so
+ * adopt-apply holds the pair when the card's title wins. A winning Jira summary reaches the card with the right key,
+ * unless it starts with a key itself (`both`): then the card would get a doubled prefix, and that write is held too.
+ */
+export const foreignTitleHold = (foreign: string, both: boolean) => `the title starts with ${foreign}, another issue's key: a write to Jira would be held${both ? ', a write to Trello would be held' : ' until it is removed'}`;
+
+export const foreignTitleLong = (foreign: string) => `with ${foreign}, another issue's key, in front, the card title is longer than 255 characters: held at adoption`;
 
 /** What each candidate rule would write for one field difference. Held and kept fields are not written. */
 export function outcome(result: FieldResult, rule: Rule): 'toJira' | 'toTrello' | 'held' | 'kept' {
   const target = rule === 'trelloLeads' || result.newer === 'trello' ? 'jira' : 'trello';
-  if (result.field === 'description' && result.note?.includes(`write to ${target === 'jira' ? 'Jira' : 'Trello'} would be held`)) return 'held';
+  if ((result.field === 'description' || result.field === 'title') && result.note?.includes(`write to ${target === 'jira' ? 'Jira' : 'Trello'} would be held`)) return 'held';
   // The engine never removes a card member: a newer Jira side without an assignee cannot reach the card.
   if (result.field === 'people' && target === 'trello' && result.jira === '(unassigned)') return 'kept';
   if (target === 'jira' && result.note?.startsWith('Jira value cannot be cleared')) return 'kept';
@@ -454,7 +587,8 @@ const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
 // ---------------------------------------------------------------------------------------------
 // Report for the owner: totals first, then proposals, then every exception with a link.
 // ---------------------------------------------------------------------------------------------
-const md = (text: string) => short(text, 120).replace(/([\\[\]*_`<>|])/g, '\\$1');
+const escaped = (text: string) => text.replace(/([\\[\]*_`<>|])/g, '\\$1');
+const md = (text: string) => escaped(short(text, 120));
 const linkTo = (record: Pick<ClassifiedRecord, 'ref' | 'title' | 'url' | 'provider'>) => `[${record.provider === 'jira' ? record.ref + ' ' : ''}${md(record.title)}](${record.url})`;
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const classNames: Record<RecordClass, string> = {
@@ -536,13 +670,13 @@ export function renderReport(plan: AdoptionPlan): string {
 
   out('## Exceptions', '');
   out('### Pairs repairable by rule', '');
-  for (const r of plan.repairable) out(`- [${r.issue}](${r.issueUrl}) with [card ${r.card}](${r.cardUrl})${r.archived ? ' (archived card)' : ''}: ${md(r.evidence)}.`);
+  for (const r of plan.repairable) out(`- [${r.issue}](${r.issueUrl}) with [card ${r.card}](${r.cardUrl})${r.archived ? ' (archived card)' : ''}: ${escaped(short(r.evidence, 400))}.`);
   if (!plan.repairable.length) out('- None.');
   out('');
   for (const k of ['oneSided', 'ambiguous', 'outside', 'noLink', 'security'] as const) {
     const cards = recordsBy(plan.records.cards, k), issues = recordsBy(plan.records.issues, k);
     out(`### ${classNames[k][0].toUpperCase() + classNames[k].slice(1)}: ${plural(cards.length, 'card')}, ${plural(issues.length, 'issue')}`, '');
-    for (const r of [...cards, ...issues]) out(`- ${r.provider === 'trello' ? 'Card' : 'Issue'} ${linkTo(r)}${r.archived ? ' (archived)' : ''}: ${md(r.detail)}${r.titlePrefix && k !== 'noLink' ? `; title prefix ${r.titlePrefix}` : ''}.`);
+    for (const r of [...cards, ...issues]) out(`- ${r.provider === 'trello' ? 'Card' : 'Issue'} ${linkTo(r)}${r.archived ? ' (archived)' : ''}: ${escaped(short(r.detail, 400))}${r.titlePrefix && k !== 'noLink' ? `; title prefix ${r.titlePrefix}` : ''}.`);
     if (!cards.length && !issues.length) out('- None.');
     out('');
   }

@@ -11,20 +11,20 @@ import { adfBody, FooterError, markdownBody } from './footer.ts';
 import { ownsCard, ownsIssue, rawCardBody, rawIssueBody, stable } from './adopt-footer.ts';
 import { classify } from './adopt.ts';
 import { readAdoptionInput, type AdoptionInput } from './adopt-read.ts';
-import { cardBody, descriptionHold, issueBody, sameBlocks, type Body } from './fields/description.ts';
+import { cardBody, descriptionHold, issueBody, mediaEquivalent, sameBlocks, type Body } from './fields/description.ts';
 import { statusValues } from './fields/status.ts';
-import { confirmedUsers, mappedMembers, type PeopleState } from './fields/people.ts';
+import { confirmedUsers, mappedMembers, ownerMember, ownerOption, simulatePeople, type PeopleState } from './fields/people.ts';
 import { labelMap, labelValues, sameSet } from './fields/labels.ts';
 import { cardDate } from './fields/due.ts';
 import { customKey, customValues, type CustomValue } from './fields/custom-fields.ts';
 import { footerFieldLines } from './footer-fields.ts';
 import { attachmentLinks } from './attachments.ts';
-import { cardTitle, humanTitle } from './title.ts';
-import { adoptionSuspension, archivedSuspension, GateRefusal, type WriteGate } from './gate.ts';
+import { cardTitle, humanTitle, validTitle } from './title.ts';
+import { adoptionSuspension, archivedSuspension, GateRefusal, writesPerCycle, type WriteGate } from './gate.ts';
 export { archivedSuspension } from './gate.ts';
-import { ProviderError } from './http.ts';
+import { ProviderError, settleAll } from './http.ts';
 import { Store } from './store.ts';
-import { cardFooters, issueFooters, titleKey, type AdoptionPlan } from './adopt.ts';
+import { cardFooters, evidenceText, foreignPrefix, issueFooters, titleKey, type AdoptionPlan } from './adopt.ts';
 import type { Block } from './markdown.ts';
 
 export type AdoptRule = 'trelloLeads' | 'lastChanged';
@@ -97,7 +97,11 @@ export function adoptedFooters(config: SyncConfig, definitions: TrelloCustomFiel
 // value on both sides, so the engine's ordinary three way rule writes the winner in its next cycle.
 // ---------------------------------------------------------------------------------------------
 export interface Difference { field: string; target: 'jira' | 'trello' | null; writes: number; note?: string }
-export interface Start { newer: 'trello' | 'jira'; values: Record<string, {trello: unknown; jira: unknown}>; differences: Difference[]; equal: string[]; expectedWrites: number; maxFieldWrites: number }
+export interface Start {
+  newer: 'trello' | 'jira'; values: Record<string, {trello: unknown; jira: unknown}>; differences: Difference[]; equal: string[]; expectedWrites: number; maxFieldWrites: number;
+  /** The engine's first cycle would write something the adoption must not start: the pair is held with this reason. */
+  refuse?: string;
+}
 export interface Definitions { board: TrelloCustomField[]; jira: JiraField[]; labels: TrelloLabel[] }
 
 export function newerSide(card: Pick<TrelloCard, 'dateLastActivity'>, issue: {fields: {updated: string}}): 'trello' | 'jira' {
@@ -114,13 +118,40 @@ export function startingValues(config: SyncConfig, defs: Definitions, card: Trel
     values[name] = {trello: loser, jira: loser};
     differences.push({field: name, target: writes ? target : null, writes, ...(note ? {note} : {})});
   }
+  // ct is the engine's reading of the card title: it strips the pair's own key only.
   const sep = config.titleSeparator, ct = humanTitle(card.name, issue.key, sep), jt = issue.fields.summary;
-  field('title', ct, jt);
-  // The title handler restores the key prefix once the title is settled on the card's value.
-  if ((winner === 'trello' || ct === jt) && card.name !== cardTitle(ct, issue.key, sep)) differences.push({field: 'title', target: 'trello', writes: 1, note: 'key prefix restored'});
+  const foreign = foreignPrefix(card.name, issue.key, sep);
+  let refuse: string | undefined;
+  if (foreign && !validTitle(ct)) {
+    // The engine reads the whole card title, foreign key included: longer than 255 characters, it would hold the title for good.
+    values.title = {trello: ct, jira: ct};
+    refuse = `the card title starts with ${foreign.key}, the key of another issue, and with it the title is longer than 255 characters: the engine would hold it. Remove ${foreign.key} from the card title and run adopt-apply again`;
+    differences.push({field: 'title', target: null, writes: 0, note: 'held: the card title carries the key of another issue'});
+  } else if (foreign && foreign.human === jt) {
+    // Rule (d), titles equal after the foreign key: seeded with the engine's reading on both sides, its three way rule
+    // sees only the summary differ and writes the card title once, with the pair's key in place of the foreign one.
+    values.title = {trello: ct, jira: ct}; equal.push('title');
+    differences.push({field: 'title', target: 'trello', writes: 1, note: `key prefix restored (the title carried ${foreign.key})`});
+  } else if (foreign && (winner === 'trello' || titleKey(jt, sep))) {
+    // The engine can only send the whole card title to Jira, foreign key included, and a summary that starts with a
+    // key itself (Unito may have copied the card title) would reach the card behind the pair's key: a doubled prefix.
+    values.title = {trello: ct, jira: ct};
+    refuse = `the card title starts with ${foreign.key}, the key of another issue, and the title after it differs from the issue summary: the engine would carry ${foreign.key} into the Jira summary or double the key on the card. Remove ${foreign.key} from the card title and run adopt-apply again`;
+    differences.push({field: 'title', target: null, writes: 0, note: 'held: the card title carries the key of another issue'});
+  } else {
+    // With a foreign key and a plain Jira summary winning, the engine writes the summary to the card under the pair's key.
+    field('title', ct, jt);
+    // The title handler restores the key prefix once the title is settled on the card's value.
+    if ((winner === 'trello' || ct === jt) && card.name !== cardTitle(ct, issue.key, sep)) differences.push({field: 'title', target: 'trello', writes: 1, note: 'key prefix restored'});
+  }
 
-  const hold = descriptionHold({kind: 'write', target, value: winner === 'trello' ? bodies.trello.blocks : bodies.jira.blocks}, bodies.trello, bodies.jira);
-  field('description', bodies.trello.blocks, bodies.jira.blocks, sameBlocks, hold ? 0 : 1, hold ? 'held: the engine refuses this write' : undefined);
+  if (!sameBlocks(bodies.trello.blocks, bodies.jira.blocks) && mediaEquivalent(bodies.trello, bodies.jira)) {
+    // The same picture at the same place on both sides: equal, with one starting value per side, as the engine stores it.
+    values.description = {trello: bodies.trello.blocks, jira: bodies.jira.blocks}; equal.push('description');
+  } else {
+    const hold = descriptionHold({kind: 'write', target, value: winner === 'trello' ? bodies.trello.blocks : bodies.jira.blocks}, bodies.trello, bodies.jira);
+    field('description', bodies.trello.blocks, bodies.jira.blocks, sameBlocks, hold ? 0 : 1, hold ? 'held: the engine refuses this write' : undefined);
+  }
 
   const status = statusValues(config, card, issue);
   if (status.trello && status.jira) field('status', status.trello, status.jira);
@@ -130,17 +161,35 @@ export function startingValues(config: SyncConfig, defs: Definitions, card: Trel
   const {byAccount} = confirmedUsers(config.users), members = mappedMembers(config.users, card.idMembers ?? []);
   const assignee = issue.fields.assignee?.accountId ?? null, person = assignee === null ? undefined : byAccount.get(assignee);
   const current: PeopleState = {members, assignee};
-  if (assignee !== null && !person || person && members.includes(person.trelloMemberId) || assignee === null && !members.length) { values.people = {trello: current, jira: current}; equal.push('people'); }
+  let people: {base: PeopleState; difference?: Difference};
+  if (assignee !== null && !person || person && members.includes(person.trelloMemberId) || assignee === null && !members.length) people = {base: current};
   else if (person) {
     // The assignee is not on the card. Trello wins: the member "left", the engine reassigns. Jira wins: the member is added.
-    const base: PeopleState = winner === 'trello' ? {members: [...members, person.trelloMemberId], assignee} : {members, assignee: null};
-    values.people = {trello: base, jira: base};
-    differences.push({field: 'people', target, writes: 1});
+    people = {base: winner === 'trello' ? {members: [...members, person.trelloMemberId], assignee} : {members, assignee: null}, difference: {field: 'people', target, writes: 1}};
   } else {
     // No assignee, mapped members on the card. Trello wins: the first member is assigned. Jira wins: the engine never removes a member.
-    const base: PeopleState = winner === 'trello' ? {members: [], assignee: null} : current;
+    people = {base: winner === 'trello' ? {members: [], assignee: null} : current,
+      difference: {field: 'people', target: winner === 'trello' ? 'jira' : null, writes: winner === 'trello' ? 1 : 0, ...(winner === 'trello' ? {} : {note: 'kept: the engine never removes a card member'})}};
+  }
+  if (!config.owner) {
+    values.people = {trello: people.base, jira: people.base};
+    if (people.difference) differences.push(people.difference); else equal.push('people');
+  } else {
+    // With an owner field the seeded owner decides what the owner rule does; every seed carries the owner key (no backfill).
+    const owner = config.owner, optionId = ownerOption(card, owner), lead = ownerMember(config.users, owner, optionId);
+    const leadAccount = lead === null ? null : confirmedUsers(config.users).byMember.get(lead)!.jiraAccountId;
+    const option = person && owner.options.find(o => o.trelloMemberId === person.trelloMemberId)?.optionId;
+    let base: PeopleState;
+    // Jira wins: the owner follows the assignee's option (rule 2, or rule 4 on an empty owner) through a seeded Jira change.
+    if (winner === 'jira' && option && option !== optionId && (lead !== null || optionId === null)) base = {members: people.base.members, assignee: null, owner: lead};
+    // Trello wins: an owner that differs from the assignee is assigned (rule 1) through a seeded owner change.
+    else base = {...people.base, owner: winner === 'trello' && lead !== null && assignee !== leadAccount ? null : lead};
+    const run = simulatePeople(config.users, owner, {members: card.idMembers ?? [], assignee, optionId}, base);
     values.people = {trello: base, jira: base};
-    differences.push({field: 'people', target: winner === 'trello' ? 'jira' : null, writes: winner === 'trello' ? 1 : 0, ...(winner === 'trello' ? {} : {note: 'kept: the engine never removes a card member'})});
+    if (run.held) differences.push({field: 'people', target: null, writes: 0, note: `held: ${run.held}`});
+    else if (run.writes.length) for (const write of run.writes) differences.push({field: 'people', target: write.kind === 'assign' ? 'jira' : 'trello', writes: 1, note: write.kind === 'set-owner' ? 'owner option set' : write.kind === 'add-member' ? 'card member added' : 'assignee set'});
+    else if (!people.difference && (lead === null || assignee === leadAccount)) equal.push('people');
+    else differences.push({field: 'people', target: null, writes: 0, note: 'kept: the engine does not act on this difference'});
   }
 
   const labels = labelValues(labelMap(config, defs.labels), card, issue, !!config.labels?.createMissingBoardLabels);
@@ -171,7 +220,7 @@ export function startingValues(config: SyncConfig, defs: Definitions, card: Trel
   }
   const perField = new Map<string, number>();
   for (const d of differences) perField.set(d.field, (perField.get(d.field) ?? 0) + d.writes);
-  return {newer, values, differences, equal, expectedWrites: differences.reduce((n, d) => n + d.writes, 0), maxFieldWrites: Math.max(0, ...perField.values())};
+  return {newer, values, differences, equal, expectedWrites: differences.reduce((n, d) => n + d.writes, 0), maxFieldWrites: Math.max(0, ...perField.values()), ...(refuse ? {refuse} : {})};
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -180,20 +229,29 @@ export function startingValues(config: SyncConfig, defs: Definitions, card: Trel
 export type Evidence = {kind: 'mutual' | 'repairable' | 'manual'; evidence: string} | {reason: string};
 /**
  * The relationship on the exact snapshots a write is built from: mutual, repairable (b) mutual with a footer that is
- * not last, repairable (a) only the issue links a card without footer whose title carries its key, or a manual pair
- * with its evidence. Any footer or ownership fragment that names another record is a contradiction, never overwritten.
+ * not last, repairable (d) mutual with a foreign key in front of the card title, repairable (a) only the issue links a
+ * card without footer whose title carries its key, repairable (c) the card's one legacy footer names the issue the
+ * fresh classification proved stale (`staleFooter`) while its title carries this issue's key and this issue links it,
+ * or a manual pair with its evidence. Any other footer, and any engine-owned footer or ownership fragment, that names
+ * another record is a contradiction, never overwritten.
  */
-export function pairEvidence(card: Pick<TrelloCard, 'id' | 'shortLink' | 'name' | 'desc'>, issue: Pick<JiraIssue, 'id' | 'key'> & {fields: {description: Adf | null}}, separator: string, manual = false, opts: FooterOptions = {}): Evidence {
+export function pairEvidence(card: Pick<TrelloCard, 'id' | 'shortLink' | 'name' | 'desc'>, issue: Pick<JiraIssue, 'id' | 'key'> & {fields: {description: Adf | null}}, separator: string, manual = false, opts: FooterOptions = {}, staleFooter?: string): Evidence {
   const cardSide = cardFooters(card.desc, opts), issueSide = issueFooters(issue.fields.description, opts);
   if (parseMarkdown(card.desc, opts).some(link => link.owned && link.id !== issue.id)) return {reason: 'the card footer names another issue in its ownership fragment'};
   if (parseAdf(issue.fields.description, opts).some(link => link.owned && link.id !== card.id)) return {reason: 'the issue footer names another card in its ownership fragment'};
-  const otherIssue = cardSide.find(f => f.target !== issue.key), otherCard = issueSide.find(f => ![card.shortLink, card.id].includes(f.target));
+  // Rule (c) holds only for the very link the fresh classification proved stale, in a footer without any ownership fragment.
+  const stale = staleFooter !== undefined && staleFooter !== issue.key && cardSide.length === 1 && !cardSide[0].owned && cardSide[0].target === staleFooter && titleKey(card.name, separator) === issue.key;
+  const otherIssue = stale ? undefined : cardSide.find(f => f.target !== issue.key), otherCard = issueSide.find(f => ![card.shortLink, card.id].includes(f.target));
   if (otherIssue) return {reason: `the card footer now links ${otherIssue.target}`};
   if (otherCard) return {reason: `the issue footer now links card ${otherCard.target}`};
   if (cardSide.length > 1 || issueSide.length > 1) return {reason: 'several footer blocks'};
+  const notLast = [cardSide.length === 1 && !cardSide[0].last && 'the card footer', issueSide.length === 1 && !issueSide[0].last && 'the issue footer'].filter(Boolean);
+  const moved = notLast.length ? `${notLast.join(' and ')} ${notLast.length > 1 ? 'are' : 'is'} not the last block` : '';
+  if (stale) return issueSide.length === 1 ? {kind: 'repairable', evidence: evidenceText.stale(staleFooter, issue.key) + (moved ? `; ${moved}` : '')} : {reason: 'the issue footer no longer links the card'};
   if (cardSide.length === 1 && issueSide.length === 1) {
-    const notLast = [!cardSide[0].last && 'the card footer', !issueSide[0].last && 'the issue footer'].filter(Boolean);
-    return notLast.length ? {kind: 'repairable', evidence: `both link each other, but ${notLast.join(' and ')} ${notLast.length > 1 ? 'are' : 'is'} not the last block`} : {kind: 'mutual', evidence: 'both link each other'};
+    const foreign = foreignPrefix(card.name, issue.key, separator);
+    const repairs = [moved, foreign && evidenceText.foreign(foreign.key, issue.key)].filter(Boolean);
+    return repairs.length ? {kind: 'repairable', evidence: `both link each other, but ${repairs.join('; ')}`} : {kind: 'mutual', evidence: 'both link each other'};
   }
   if (!cardSide.length && issueSide.length === 1 && titleKey(card.name, separator) === issue.key) return {kind: 'repairable', evidence: `only the issue links: the card has no footer, its title carries ${issue.key}, and no other record claims either`};
   if (manual) {
@@ -230,8 +288,12 @@ export function releasePlan(items: {expectedWrites: number; maxFieldWrites: numb
 // ---------------------------------------------------------------------------------------------
 // The runner. It accepts only what it can prove; everything else stays suspended or untouched and is listed.
 // ---------------------------------------------------------------------------------------------
-/** adopt-apply's own footer writes: a new gate cycle before more than this many dispatched attempts, refused ones included. */
-export const footerAttemptsPerCycle = 40;
+/**
+ * adopt-apply's own footer writes: a new gate cycle before more than this many dispatched attempts, refused ones
+ * included. One below the gate's soft limit on purpose: a cycle that reaches the limit counts as capped, and five
+ * capped cycles in a row pause the flow, which stopped an adoption of more than 100 pairs after 200 footer writes.
+ */
+export const footerAttemptsPerCycle = writesPerCycle - 1;
 export interface ApplyOptions {
   rule: AdoptRule; archived: ArchivedMode; dryRun: boolean; limit?: number; log?: (line: string) => void;
   /** Without a store (dry run) nothing is stored and no write is sent. */
@@ -295,7 +357,7 @@ export async function applyAdoption(config: SyncConfig, plan: AdoptionPlan, opti
   const hold = (r: PairRef, cardId: string, reason: string) => { if (!options.dryRun) store!.hold('trello', cardId, 'adoption', reason); result.held.push({...r, reason}); };
 
   // 1. The fresh classification decides which candidates may go on; the plan only proposes.
-  const work: {c: Candidate; issueId: string; pairId?: number; resume: boolean}[] = [];
+  const work: {c: Candidate; issueId: string; pairId?: number; resume: boolean; staleFooter?: string}[] = [];
   let processed = 0;
   for (const c of candidates) {
     const r = ref(c), card = freshCard.get(c.cardId), issue = freshIssue.get(c.issueKey);
@@ -327,7 +389,8 @@ export async function applyAdoption(config: SyncConfig, plan: AdoptionPlan, opti
       continue;
     }
     if (card.closed) { result.alreadyAdopted.push(r); continue; }
-    work.push({c, issueId: issue.id, pairId: stored?.id, resume: !!stored});
+    // Rule (c) is proven on the fresh full read only: the direct read accepts exactly that stale link, for that issue.
+    work.push({c, issueId: issue.id, pairId: stored?.id, resume: !!stored, ...(pair?.issue.id === issue.id && pair.staleFooter ? {staleFooter: pair.staleFooter} : {})});
   }
 
   // 2. Direct reads by id of each remaining pair: these snapshots are the proof and the base of every write.
@@ -335,15 +398,16 @@ export async function applyAdoption(config: SyncConfig, plan: AdoptionPlan, opti
   for (const w of work) {
     const r = ref(w.c);
     let card: TrelloCard, issue: JiraIssue;
-    try { card = await trello.card(w.c.cardId); issue = await jira.issue(w.issueId); }
+    try { [card, issue] = await settleAll([trello.card(w.c.cardId), jira.issue(w.issueId)]); }
     catch (error) { if (!(error instanceof ProviderError)) throw error; result.skipped.push({...r, reason: 'a record could not be read directly'}); continue; }
     if (card.closed || card.idBoard !== config.trello.boardId || issue.fields.project.id !== config.jira.projectId || issue.fields.security !== null) { result.skipped.push({...r, reason: 'changed during the run (archived, moved or security level)'}); continue; }
-    const evidence = pairEvidence(card, issue, config.titleSeparator, w.c.manual, fo);
+    const evidence = pairEvidence(card, issue, config.titleSeparator, w.c.manual, fo, w.staleFooter);
     if ('reason' in evidence) { hold(r, card.id, `contradiction in the direct read: ${evidence.reason}`); continue; }
     const cardSide = separateCard(card.desc, fo), issueSide = separateIssue(issue.fields.description, fo);
     if (!cardSide.ok || !issueSide.ok) { hold(r, card.id, (!cardSide.ok ? cardSide.reason : '') || (!issueSide.ok ? issueSide.reason : '')); continue; }
     const newer = w.pairId !== undefined ? store!.cursor<'trello' | 'jira'>(flow, `adoptNewer:${w.pairId}`) : undefined;
     const start = startingValues(config, defs, card, issue, {trello: cardBody(cardSide.body, fo), jira: issueBody(issueSide.body, fo)}, options.rule, newer ?? newerSide(card, issue));
+    if (start.refuse) { hold(r, card.id, start.refuse); continue; }
     prepared.push({c: w.c, r, card, issue, pairId: w.pairId, resume: w.resume, evidence, cardSide, issueSide, start});
   }
 
@@ -355,8 +419,8 @@ export async function applyAdoption(config: SyncConfig, plan: AdoptionPlan, opti
   for (const [index, p] of prepared.entries()) {
     const {r} = p;
     if (decisions[index] === 'refuse') { hold(r, p.card.id, `the engine would write one field more than ${fieldWriteLimit} times or more than ${releaseBudget} writes`); continue; }
-    if (decisions[index] === 'defer') { result.deferred.push({...r, reason: `release budget of ${releaseBudget} engine writes used; run again after the engine's next cycle`}); continue; }
-    if (waiting && p.start.expectedWrites) { result.deferred.push({...r, reason: 'waiting until the engine has completed a cycle after the previous release'}); continue; }
+    if (decisions[index] === 'defer') { wait(p, `release budget of ${releaseBudget} engine writes used; run again after the engine's next cycle`); continue; }
+    if (waiting && p.start.expectedWrites) { wait(p, 'waiting until the engine has completed a cycle after the previous release'); continue; }
     if (options.limit !== undefined && processed >= options.limit && !p.resume) { result.deferred.push({...r, reason: '--limit reached'}); continue; }
     let footers: ReturnType<typeof adoptedFooters>;
     // An expected refusal (for example an attachment URL the footer builder refuses) holds this candidate only.
@@ -369,7 +433,7 @@ export async function applyAdoption(config: SyncConfig, plan: AdoptionPlan, opti
       for (const name of p.start.equal) (result.fields[name] ??= {equal: 0, toJira: 0, toTrello: 0, notWritten: 0}).equal++;
       for (const d of p.start.differences) {
         const row = result.fields[d.field] ??= {equal: 0, toJira: 0, toTrello: 0, notWritten: 0};
-        if (d.note === 'key prefix restored') continue;
+        if (d.note?.startsWith('key prefix restored')) continue;
         if (!d.writes || !d.target) row.notWritten++; else if (d.target === 'jira') row.toJira++; else row.toTrello++;
       }
       result.expectedEngineWrites += p.start.expectedWrites;
@@ -379,12 +443,8 @@ export async function applyAdoption(config: SyncConfig, plan: AdoptionPlan, opti
 
     // Import first, suspended: until both footers are verified, no engine handler sees the pair.
     let pairId = p.pairId;
-    if (pairId === undefined) {
-      const offsets = options.clockOffsets?.() ?? {}, now = Date.now();
-      pairId = store!.importPair(flow, p.card.id, p.issue.id, p.issue.key, canonicalUrl(p.card.url), adoptionSuspension, {
-        'commentPairTime:{pair}:jira': now + (offsets.jira ?? -2000), 'commentPairTime:{pair}:trello': now + (offsets.trello ?? -2000), 'adoptNewer:{pair}': p.start.newer
-      }, now).id;
-    } else if (store!.suspension(pairId) === archivedSuspension) {
+    if (pairId === undefined) pairId = importWaiting(p);
+    else if (store!.suspension(pairId) === archivedSuspension) {
       // A reopened archived card is completed like any open pair; the suspension reason is swapped, never lifted.
       if (!store!.replaceSuspension(pairId, archivedSuspension, adoptionSuspension)) { hold(r, p.card.id, 'the stored suspension changed during the run'); continue; }
     }
@@ -404,6 +464,25 @@ export async function applyAdoption(config: SyncConfig, plan: AdoptionPlan, opti
     result.adopted.push(r);
   }
   return result;
+
+  /** Imported in the adoption suspension: no engine handler sees the pair, and a later run resumes it. */
+  function importWaiting(p: typeof prepared[number]): number {
+    const offsets = options.clockOffsets?.() ?? {}, now = Date.now();
+    return store!.importPair(flow, p.card.id, p.issue.id, p.issue.key, canonicalUrl(p.card.url), adoptionSuspension, {
+      'commentPairTime:{pair}:jira': now + (offsets.jira ?? -2000), 'commentPairTime:{pair}:trello': now + (offsets.trello ?? -2000), 'adoptNewer:{pair}': p.start.newer
+    }, now).id;
+  }
+  /**
+   * A pair deferred by the release budget or the wait for the engine's cycle: listed, and outside a dry run stored as
+   * waiting (adoption suspension, nothing written), so it counts as waiting and the next run resumes it. A pair beyond
+   * --limit stays unstored: a stored pair is resumed regardless of the limit, which would widen the next limited run.
+   */
+  function wait(p: typeof prepared[number], reason: string): void {
+    result.deferred.push({...p.r, reason});
+    if (options.dryRun || p.pairId !== undefined || options.limit !== undefined && processed >= options.limit) return;
+    processed++;
+    importWaiting(p);
+  }
 
   async function writeFooters(pair: number, p: typeof prepared[number], footers: ReturnType<typeof adoptedFooters>, writeCard: boolean, writeIssue: boolean, attempt: () => void): Promise<string | undefined> {
     const issueLink = issueLinkOf(config.jira.site, p.issue), cardLink = cardLinkOf(p.card, fo);
@@ -429,7 +508,7 @@ export async function applyAdoption(config: SyncConfig, plan: AdoptionPlan, opti
       if (result.quiet === 'on') result.footers.quietJira++;
     }
     // Before release: both records read again, both footers the engine's and naming each other, both bodies unchanged.
-    const card = await trello.card(p.card.id), issue = await jira.issue(p.issue.id);
+    const [card, issue] = await settleAll([trello.card(p.card.id), jira.issue(p.issue.id)]);
     if (!ownsCard(card.desc, issueLink, fo)) return 'verification: the card footer is not the engine footer naming this issue';
     if (!ownsIssue(issue.fields.description, cardLink, fo)) return 'verification: the issue footer is not the engine footer naming this card';
     const cardBodyNow = rawCardBody(card.desc, fo), issueBodyNow = rawIssueBody(issue.fields.description, fo);

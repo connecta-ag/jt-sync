@@ -166,6 +166,22 @@ test('A real copy (copyCard of the original) loses prefix and footer and gets it
   assert.equal(s.issues.get(pair.issue_id)!.fields.summary, 'original');
 });
 
+// Trello's editor gives the footer link a zero-width title when a person saves the description.
+// A template saved that way must still hand clean copies on.
+test('A real copy of a card whose footer got the title of Trello\'s editor is cleaned and gets its own issue', async t => {
+  const s = setup(t), o = s.original();
+  o.c.desc = o.c.desc.replace(/\)(\s*)$/, ' "\u200c")$1');
+  assert.match(o.c.desc, /"\u200c"\)\s*$/, 'the title is in the fixture');
+  const copy = s.copyOf(o.c, 2);
+  await s.cycle();
+  assert.equal(copy.name, 'original');
+  assert.equal(copy.desc, 'Human body');
+  const pair = s.f.store.pairs(s.f.config.flow).find(pair => pair.card_id === copy.id)!;
+  assert.notEqual(pair.issue_id, o.i.id);
+  assert.ok(s.writes().every(w => !w.path.endsWith('/' + o.c.id) && !w.path.endsWith('/' + o.i.id)), 'the original is not written');
+  assert.equal(s.holdOf?.(copy.id), undefined);
+});
+
 test('F4: two owned card footers are held untouched, no title or description write', async t => {
   const s = setup(t), o = s.original();
   const line = appendMarkdown('', s.jl(o.i));
@@ -432,6 +448,65 @@ test('Template cards are never paired and get no hold; a card made from one is a
   const made = s.seed({...s.card(3, 'Template'), source: template.id});
   await s.cycle();
   assert.deepEqual(s.f.store.pairs(s.f.config.flow).map(pair => pair.card_id), [made.id]);
+});
+
+test('A paired template card (taken over with its issue): a card made from it, edited by a customer, becomes its own pair', async t => {
+  // Template cards that are themselves synced pairs carry a key prefix and the engine footer.
+  const s = setup(t), flow = s.f.config.flow;
+  const template = s.seed({...s.card(1, 'DEMO-7 ⁃ Domain entry: ##########', '', now - 3_600_000), isTemplate: true});
+  const issue = s.seed(s.issue(7, 'Domain entry: ##########', null, now - 3_600_000));
+  template.desc = appendMarkdown('Please enter domain and target', s.jl(issue)); issue.fields.description = appendAdf(doc(p('Please enter domain and target')), s.cl(template));
+  // As adopt-apply stores and releases a pair it takes over.
+  const adopted = s.f.store.importPair(flow, template.id, issue.id, issue.key, template.url, 'Adoption in progress: test');
+  s.f.store.releaseAdoption(flow, adopted.id, template.id, {});
+  assert.equal(s.f.store.pairEstablished(adopted.id), 'adopted');
+  // The customer replaced the placeholder in the title and the text above the footer before the engine looked.
+  const made = s.seed({...s.card(2, 'DEMO-7 ⁃ Domain entry: example.org', appendMarkdown('Domain: example.org\nTarget: 192.0.2.10', s.jl(issue))), source: template.id});
+  // A second customer deleted prefix and footer altogether.
+  const plain = s.seed({...s.card(3, 'Domain entry: example.net', 'Domain: example.net'), source: template.id});
+  await s.cycle(); await s.cycle();
+  assert.equal(made.name, 'Domain entry: example.org'); assert.equal(made.desc, 'Domain: example.org\nTarget: 192.0.2.10');
+  for (const [card, title] of [[made, 'Domain entry: example.org'], [plain, 'Domain entry: example.net']] as const) {
+    const pair = s.f.store.pairs(flow).find(pair => pair.card_id === card.id)!;
+    assert.ok(pair, `${title} is paired`); assert.notEqual(pair.issue_id, issue.id);
+    assert.equal(s.issues.get(pair.issue_id)!.fields.summary, title);
+  }
+  assert.ok(s.writes().every(w => !w.path.endsWith('/' + template.id) && !w.path.endsWith('/' + issue.id)), 'template pair untouched');
+  assert.equal(s.holdOf(made.id), undefined); assert.equal(s.holdOf(plain.id), undefined);
+});
+
+test('A card made from a paired template whose inherited footer the customer buried under new text is held, not paired, not written', async t => {
+  const s = setup(t), flow = s.f.config.flow;
+  const template = s.seed({...s.card(1, 'DEMO-7 ⁃ Template', '', now - 3_600_000), isTemplate: true}), issue = s.seed(s.issue(7, 'Template', null, now - 3_600_000));
+  template.desc = appendMarkdown('Template text', s.jl(issue)); issue.fields.description = appendAdf(doc(p('Template text')), s.cl(template));
+  const adopted = s.f.store.importPair(flow, template.id, issue.id, issue.key, template.url, 'Adoption in progress: test');
+  s.f.store.releaseAdoption(flow, adopted.id, template.id, {});
+  const made = s.seed({...s.card(2, 'DEMO-7 ⁃ Template', template.desc + '\n\nCustomer addition'), source: template.id});
+  const before = {name: made.name, desc: made.desc};
+  await s.cycle(); await s.cycle();
+  assert.deepEqual({name: made.name, desc: made.desc}, before);
+  assert.equal(s.f.store.pairs(flow).some(pair => pair.card_id === made.id), false);
+  assert.match(s.holdOf(made.id)!.reason, /not treated as a copy|carries a link/);
+  assert.deepEqual(s.writes(), []);
+});
+
+test('A copy of a card that still carries a Unito footer the engine parser does not read (link title, leading space) is held: nothing created, nothing written', async t => {
+  // As on a board taken over from Unito: the card is not adopted (or waits for its release), so no stored pair explains the footer.
+  const line = (lead: string, title: string, site = 'https://example.atlassian.net') => `Human body\n\n${lead}┆Card is synchronized with this [Jira Task](${site}/browse/DEMO-7${title})`;
+  for (const [name, desc] of [['invisible link title', line('', ' "\u200c"')], ['empty link title', line('', ' ""') + '\n'], ['leading space', line(' ', '') + '\n'], ['both, under a divider', 'Human body\n\n---\n\n' + line(' ', ' "\u200c"').split('\n\n')[1]], ['foreign Jira site', line(' ', '', 'https://your-org.atlassian.net') + '\n']]) {
+    await t.test(name, async t => {
+      const s = setup(t), flow = s.f.config.flow;
+      assert.equal(parseMarkdown(desc).length, 0, 'The engine parser does not read this footer');
+      const left = s.seed(s.card(1, 'DEMO-7 ⁃ original', desc, now - 10_800_000));
+      const made = s.copyOf(left, 2), fresh = s.seed(s.card(3, 'DEMO-7 ⁃ typed by hand', desc));
+      await s.cycle([pairingHandler, titleHandler]); await s.cycle([pairingHandler, titleHandler]);
+      for (const c of [made, fresh]) {
+        assert.deepEqual([c.name, c.desc], [c === made ? 'DEMO-7 ⁃ original' : 'DEMO-7 ⁃ typed by hand', desc]);
+        assert.deepEqual([s.holdOf(c.id)?.field, s.holdOf(c.id)?.reason], ['create', linkedReason]);
+      }
+      assert.deepEqual([s.f.store.pairs(flow), s.f.store.intents(flow), s.issues.size, s.writes()], [[], [], 0, []]);
+    });
+  }
 });
 
 test('Control: footer followed by text, an edited footer, code and quote examples are held without writes', async t => {

@@ -40,13 +40,13 @@ The dry run summary shows what JT Sync found. Take the time to read it.
 
 **Matched pairs.** The card links the issue and the issue links the card. These are adopted as they are.
 
-**Repairable pairs.** The link is not clean on both sides, but exactly one pairing is possible, for example the card links the issue, the issue's own link is missing, and nothing else claims either record. JT Sync adopts these too and states the evidence for each one, so you can check it.
+**Repairable pairs.** The link is not clean on both sides, but exactly one pairing is possible, for example the issue links the card, the card has no footer, its title carries the issue key, and nothing else claims either record (or a card copied from a template carries a stale footer or foreign key prefix while the issue and remaining proof uniquely identify the pair). JT Sync adopts these too and states the evidence for each one, so you can check it.
 
 **One-sided links.** Only one side links the other and the evidence is not enough to be sure. These are not adopted automatically. If you know the two records belong together, add them as a manual pair.
 
 **Manual pairs.** Pairs you confirm yourself in the wizard: a card and an issue key. Your word alone is not enough: a manual pair is accepted only with evidence in the records, either the card's footer links the issue, or the card title carries the issue key and the issue's footer links the card. A pair whose records are ambiguous is skipped.
 
-**Held and ambiguous items.** Several records claim the same counterpart, a link points to another board, project or Jira site, or an issue has a security level. JT Sync does not guess. These records are not adopted and not written, and each is listed with its reason. You can clean them up in Jira or Trello and run the dry run again, or leave them out.
+**Held and ambiguous items.** Several records claim the same counterpart without a mutual link to settle it, a link points to another board, project or Jira site, or an issue has a security level. When several cards claim the same issue but the issue's own footer links one of them, that mutual pair is adopted while the other cards stay held. For anything ambiguous, JT Sync does not guess: those records are not adopted and not written, and each is listed with its reason. You can clean them up in Jira or Trello and run the dry run again, or leave them out.
 
 **Cards and issues without any link** were never synced. They stay as they are. After go-live, only records created from then on get a counterpart, so a backlog that was never synced does not suddenly appear on the other side.
 

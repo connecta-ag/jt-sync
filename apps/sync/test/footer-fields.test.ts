@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadConfig, validateConfig } from '../config.ts';
 import type { TrelloCustomField, TrelloCustomItem } from '../clients/trello.ts';
-import { footerFieldLines } from '../footer-fields.ts';
+import { footerFieldLines, footerFieldsOf } from '../footer-fields.ts';
+import type { CycleContext } from '../engine.ts';
 import { adfAttachments, adfBody, adfFieldLines, appendAdf, appendMarkdown, type Link } from '../footer.ts';
 import { bodyAdf, cardBody } from '../fields/description.ts';
 import { attachmentLinks } from '../attachments.ts';
@@ -57,4 +58,35 @@ test('A person editing a custom field footer line is held and its text is preser
   raw.content.at(-1)!.content!.find(node=>node.text?.startsWith('Note:'))!.text='Note: Changed by a person';
   assert.throws(()=>appendAdf(raw,card),/damaged/);
   assert.equal(raw.content.at(-1)!.content!.find(node=>node.text?.startsWith('Note:'))!.text,'Note: Changed by a person');
+});
+test('footerFieldsOf reads definitions afresh each cycle: same-id rename updates immediately and removed definition holds', async () => {
+  let calls = 0;
+  let liveDefs = structuredClone(definitions.slice(0, 5));
+  const runtime = {trello: {customFields: async () => { calls++; return structuredClone(liveDefs); }}} as unknown as CycleContext['runtime'];
+  const ctx = () => ({config: config as unknown as CycleContext['config'], runtime}) as CycleContext;
+  const liveCard = {customFieldItems: items} as unknown as Parameters<typeof footerFieldsOf>[1];
+
+  // Within a single cycle, multiple pairs reuse the same cycle promise.
+  const c1 = ctx();
+  const [first, second] = await Promise.all([footerFieldsOf(c1, liveCard), footerFieldsOf(c1, liveCard)]);
+  assert.equal(calls, 1);
+  assert.deepEqual(first, second);
+  assert.ok(first.some(r => r.name === 'Choice: Current option'));
+  assert.ok(first.some(r => r.name === 'Note: Keep  spaces next part'));
+
+  // Next cycle: option renamed under the same id and field renamed under the same id must reflect immediately.
+  liveDefs = liveDefs.map(d => d.id === definitions[4].id
+    ? {...d, name: 'Severity', options: [{id: 'a'.repeat(24), value: {text: 'Urgent'}}]}
+    : d);
+  const next = await footerFieldsOf(ctx(), liveCard);
+  assert.equal(calls, 2);
+  assert.ok(next.some(r => r.name === 'Severity: Urgent'), 'Renamed field heading and option under same id must appear');
+  assert.ok(!next.some(r => r.name === 'Choice: Current option'));
+
+  // Next cycle: removing a configured footer field definition raises FooterError (holds footer) instead of silently clearing an existing Jira footer line.
+  const existingJiraDoc = appendAdf(null, card, next);
+  assert.ok(adfFieldLines(existingJiraDoc).includes('Severity: Urgent'));
+  liveDefs = liveDefs.filter(d => d.id !== definitions[4].id);
+  await assert.rejects(footerFieldsOf(ctx(), liveCard), /definition is missing/);
+  assert.equal(calls, 3);
 });

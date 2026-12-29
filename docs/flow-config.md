@@ -20,7 +20,7 @@ node dist/sync/jt-sync.mjs check-config --config docs/config.example.json
 - `stateFile` – absolute or `~/` path outside the source checkout. One state file serves one flow on one Jira site.
 - `dryRun` – `true`: reads and plans writes without sending provider mutations.
 - `titleSeparator` – required, one non-blank line between the Jira key and card title (the web UI pre-fills ` ⁃ ` for new flows).
-- `intakePerCycle` – optional, default `3`. Caps how many new records get a counterpart per cycle. Refused when `intakePerCycle` times the worst-case writes per new record exceeds `40`. Every mapped custom field adds one write to that worst case, so many custom fields may require a lower value.
+- `intakePerCycle` – optional, default `3`. Caps how many new records get a counterpart per cycle. Refused when `intakePerCycle` times the worst-case writes per new record exceeds `40`. Every mapped custom field (and an `owner` field) adds one write to that worst case, so many custom fields may require a lower value.
 
 ## `jira`, `trello`, and `allowlist`
 
@@ -42,6 +42,10 @@ Maps Trello lists to Jira statuses:
 Each entry is `{ "trelloMemberId", "jiraAccountId", "displayName", "confirmed" }`. Only entries with `"confirmed": true` are synced, and each Trello member or Jira account may be confirmed once. `propose-users` (and the web UI People section) proposes entries by matching names; you confirm them.
 
 Jira has one assignee while a card can have several members. The Jira assignee is always kept as a member of the card.
+
+## `owner` (optional)
+
+Maps a Trello dropdown custom field (such as a task-owner selector) to Jira assignee and card membership: `{ "trelloFieldId", "options": [{ "optionId", "trelloMemberId" }] }`. Every `trelloMemberId` must reference a confirmed entry in `users`, each `optionId` and `trelloMemberId` may appear at most once, and `trelloFieldId` cannot also be mapped in `customFields`. Unmapped options are noted without writing. Backfills for existing pairs are paced at up to 10 writes per cycle, and assignments on already-finished Jira issues are sent quietly (`notifyUsers=false`) where Jira allows it.
 
 ## `labels` (optional)
 
@@ -70,6 +74,8 @@ List of field mappings; each Trello field and each Jira field may be mapped at m
 
 Supported type pairings: `text` <-> single-line text, `number` <-> number, `date` <-> date or date-time, `checkbox` <-> select, checkbox group, or boolean, and `list` <-> single-select or `priority`. Multi-line rich-text fields are refused.
 
+When a custom field mapping is added to an existing flow (pairs without a stored baseline for that field), the first alignment follows the mapping's source side for one-way mappings or `adoption.rule` (default `trello-leads`) for `both`, never clears a populated side from an empty source, is paced at up to 10 writes per cycle, and sends Jira edits quietly (`notifyUsers=false`) where Jira allows it.
+
 ## `footerFields` (optional)
 
 Trello custom fields rendered as read-only `Label: value` lines in the Jira issue footer: `[{ "trelloFieldId", "label?" }]` (`label` is optional and single-line). A field cannot appear in both `footerFields` and `customFields`.
@@ -83,7 +89,7 @@ Trello custom fields rendered as read-only `Label: value` lines in the Jira issu
 
 Controls initial takeover of existing pairs from an earlier sync tool (shown as the flow's conflict rule in the web UI):
 
-- `rule` – settles fields that differ at adoption time only: `trello-leads` (default, card wins) or `last-change-wins` (per pair). After adoption, ongoing sync always uses three-way comparison (latest change wins, Trello wins ties).
+- `rule` – settles fields that differ at adoption time and during first alignment of a newly added two-way custom field mapping: `trello-leads` (default, card wins) or `last-change-wins` (per pair). After a baseline is stored, ongoing sync always uses three-way comparison (latest change wins, Trello wins ties).
 - `archived` – pairs whose card is archived: `suspended` (default, stored without syncing) or `skip` (ignored).
 - `manualPairs` – operator-confirmed `[{ "cardId", "issueKey" }]` pairs (each card and issue at most once).
 

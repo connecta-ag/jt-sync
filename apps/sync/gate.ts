@@ -37,7 +37,8 @@ export type WriteOperation =
   | {provider: 'trello'; action: 'custom-field'; cardId: string; fieldId: string; value: unknown};
 // expected: the target value the caller planned against. archive: the one Done transition of an archived pair.
 // adoption: adopt-apply's footer replacement, logged as footer. The gate itself requires the pair to wait in its adoption
-// suspension and the new value to be the old body, unchanged, under the engine footer. quiet: notifyUsers=false, only with adoption.
+// suspension and the new value to be the old body, unchanged, under the engine footer. quiet: notifyUsers=false, only with adoption,
+// a Jira custom field edit (first alignment of a newly mapped field), or a quiet assignment on a finished issue.
 export interface WriteContext { pair?: number; oldValue?: unknown; expected?: unknown; intent?: string; footerLink?: Link; archive?: boolean; commentIntent?: string; footerAttachments?: AttachmentLink[]; adoption?: boolean; quiet?: boolean }
 /** The suspension reason of an imported pair until adopt-apply has replaced both footers. */
 export const adoptionSuspension = 'Adoption in progress: footers not yet replaced';
@@ -222,8 +223,14 @@ export class WriteGate {
   }
 
   private request(op: WriteOperation): {method: 'POST' | 'PUT' | 'DELETE'; route: string; body?: unknown; field: string; value: unknown} {
-    const mapping = op.action === 'custom-field' ? this.customMapping(op) : undefined;
-    const customField = mapping ? `custom:${mapping.trelloFieldId}:${mapping.jiraFieldId}` : '';
+    // The owner field is written on the card only, and only to one of its mapped options (never cleared).
+    const owner = op.action === 'custom-field' && op.provider === 'trello' && !!this.config.owner && op.fieldId === this.config.owner.trelloFieldId;
+    if (owner) {
+      const value = (op as {value: unknown}).value as {idValue?: unknown} | null;
+      if (!value || typeof value !== 'object' || Object.keys(value).length !== 1 || !this.config.owner!.options.some(option => option.optionId === value.idValue)) throw new GateRefusal('The owner field is set only to one of its mapped options');
+    }
+    const mapping = op.action === 'custom-field' && !owner ? this.customMapping(op) : undefined;
+    const customField = owner ? 'owner' : mapping ? `custom:${mapping.trelloFieldId}:${mapping.jiraFieldId}` : '';
     if (op.provider === 'jira') {
       switch (op.action) {
         case 'comment': return {method: 'POST', route: `/rest/api/3/issue/${id(op.issueId)}/comment`, body: {body: op.body, ...(op.visibility ? {visibility: op.visibility} : {})}, field: 'comments', value: op.body};
@@ -299,7 +306,12 @@ export class WriteGate {
       if (context.adoption) {
         if (op.action !== 'desc' && op.action !== 'description') throw new GateRefusal('An adoption write replaces a footer only');
         request.field = 'footer';
-        if (context.quiet && op.provider === 'jira') request.route += '?notifyUsers=false';
+      }
+      if (context.quiet && op.provider === 'jira' && (context.adoption || op.action === 'custom-field')) request.route += '?notifyUsers=false';
+      // Only the issue edit route takes notifyUsers: a quiet assignment is sent as an edit of the assignee field.
+      if (context.quiet && op.provider === 'jira' && op.action === 'assignee') {
+        request.route = `/rest/api/3/issue/${id(op.issueId)}?notifyUsers=false`;
+        request.body = {fields: {assignee: op.accountId === null ? null : {accountId: account(op.accountId)}}};
       }
       const pair = this.pairFor(op, context.pair);
       const storedPair = pair === undefined ? undefined : this.store.pair(pair);

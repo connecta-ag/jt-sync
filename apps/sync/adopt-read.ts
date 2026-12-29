@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expandPath, loadAdoptConfig, type AdoptConfig, type JiraFieldSchema, type SyncConfig } from './config.ts';
 import { readCredentials } from './credentials.ts';
-import { Http, ProviderError, type HttpOptions } from './http.ts';
+import { Http, ProviderError, settleAll, type HttpOptions, type HttpPacer } from './http.ts';
 import { GateRefusal, type WriteGate } from './gate.ts';
 import { JiraClient, type JiraField, type JiraUser } from './clients/jira.ts';
 import { TrelloClient, type TrelloCustomField, type TrelloCustomItem, type TrelloLabel, type TrelloMember } from './clients/trello.ts';
@@ -46,11 +46,12 @@ export interface RequestSummary {provider: string; requestsSent: number; rateLim
 export const refusingGate = {execute: async () => { throw new ProviderError('jira', null, 'adopt-plan has no write gate; writes are impossible'); }} as unknown as WriteGate;
 
 /** Read only transports and clients. The transport refuses every method other than GET before the network. */
-export function readOnlyClients(config: AdoptConfig, boardId: string, options: HttpOptions = {}) {
+export function readOnlyClients(config: AdoptConfig, boardId: string, options: HttpOptions & {pacers?: Partial<Record<'jira' | 'trello', HttpPacer>>} = {}) {
+  const {pacers, ...rest} = options;
   const jiraCredentials = readCredentials(config.jira.credentialsFile, ['JIRA_EMAIL', 'JIRA_API_TOKEN'] as const);
   const trelloCredentials = readCredentials(config.trello.credentialsFile, ['TRELLO_API_KEY', 'TRELLO_API_TOKEN'] as const);
-  const jiraHttp = new Http('jira', {email: jiraCredentials.JIRA_EMAIL, token: jiraCredentials.JIRA_API_TOKEN}, {...options, jiraSite: config.jira.site, readOnly: true});
-  const trelloHttp = new Http('trello', {key: trelloCredentials.TRELLO_API_KEY, token: trelloCredentials.TRELLO_API_TOKEN}, {...options, readOnly: true});
+  const jiraHttp = new Http('jira', {email: jiraCredentials.JIRA_EMAIL, token: jiraCredentials.JIRA_API_TOKEN}, {...rest, jiraSite: config.jira.site, pacer: pacers?.jira ?? rest.pacer, readOnly: true});
+  const trelloHttp = new Http('trello', {key: trelloCredentials.TRELLO_API_KEY, token: trelloCredentials.TRELLO_API_TOKEN}, {...rest, pacer: pacers?.trello ?? rest.pacer, readOnly: true});
   // The clients need only these parts of a full configuration for their read methods.
   const full = config as Partial<SyncConfig>;
   const clientConfig = {...full, jira: {issueType: {id: '', name: ''}, ...config.jira}, trello: {...config.trello, boardId}, customFields: full.customFields ?? []} as unknown as SyncConfig;
@@ -66,7 +67,7 @@ interface RawIssue { id: string; key: string; fields: Record<string, unknown> & 
 } }
 
 /** Card and issue footers may link records outside the flow; each is resolved by one read, at most `limit` per side. */
-export async function readAdoptionInput(config: AdoptConfig, options: HttpOptions & {log?: (line: string) => void} = {}): Promise<{input: AdoptionInput; requests: RequestSummary[]}> {
+export async function readAdoptionInput(config: AdoptConfig, options: HttpOptions & {log?: (line: string) => void; pacers?: Partial<Record<'jira' | 'trello', HttpPacer>>} = {}): Promise<{input: AdoptionInput; requests: RequestSummary[]}> {
   const log = options.log ?? (() => {});
   const probe = readOnlyClients(config, config.trello.boardId ?? '', options);
   const board = await probe.trelloHttp.read<{id: string; name: string; shortLink: string; closed: boolean}>(`/1/boards/${config.trello.boardShortLink}?fields=name,shortLink,closed`);
@@ -77,45 +78,52 @@ export async function readAdoptionInput(config: AdoptConfig, options: HttpOption
   probe.trelloHttp.flushCounters(rows => counters.push(...rows));
   probe.jiraHttp.flushCounters(rows => counters.push(...rows));
 
-  log('reading board metadata');
-  const lists = (await trello.lists()).map(({id, name, closed, pos}) => ({id, name, closed, pos}));
-  const members = await trello.members();
-  const boardLabels = (await trello.labels()).map(({id, name, color}) => ({id, name, color}));
-  const customFields = await trello.customFields();
-
-  log('reading project metadata');
-  const project = await jiraHttp.read<{id: string; key: string; name: string; issueTypes: {id: string; name: string}[]}>(`/rest/api/3/project/${encodeURIComponent(config.jira.projectKey)}`);
-  if (project.id !== config.jira.projectId) throw new GateRefusal('Project id in the configuration does not match the project key');
-  const types = await jiraHttp.read<{id: string; statuses: {id: string; name: string; statusCategory: {key: string}}[]}[]>(`/rest/api/3/project/${encodeURIComponent(project.key)}/statuses`);
-  const statuses = [...new Map(types.flatMap(type => type.statuses).map(s => [s.id, {id: s.id, name: s.name, category: s.statusCategory.key}])).values()];
-  const jiraUsers = await jira.assignable();
-  const fieldMap = new Map<string, JiraField>();
-  for (const type of project.issueTypes) {
-    for (let startAt = 0; ; ) {
-      const page = await jiraHttp.read<{fields: (Omit<JiraField, 'id'> & {fieldId: string})[]; total: number}>(`/rest/api/3/issue/createmeta/${project.id}/issuetypes/${type.id}?startAt=${startAt}&maxResults=100`);
-      for (const {fieldId, name, schema, allowedValues, operations, required} of page.fields) if (!fieldMap.has(fieldId)) fieldMap.set(fieldId, {id: fieldId, name, schema: schema as JiraFieldSchema, allowedValues, operations, required});
-      startAt += page.fields.length;
-      if (!page.fields.length || startAt >= page.total) break;
-    }
-  }
-  const jiraFields = [...fieldMap.values()];
-  const candidates = proposeFields(customFields, jiraFields).mappings.map(m => m.jira.id).filter(id => id.startsWith('customfield_'));
-
   // Live tests plan only their own records; Jira's phrase search narrows the issue read, the exact check follows.
   const filter = config.pairTitleFilter, kept = (title: string) => !filter || title.includes(filter);
-  log('reading cards');
-  const cards: AdoptCard[] = [];
-  for (let before: string | undefined; ; ) {
-    const page = await trelloHttp.read<RawCard[]>(`/1/boards/${board.id}/cards?filter=all&fields=${cardFields}&customFieldItems=true&limit=1000${before ? `&before=${before}` : ''}`);
-    for (const c of page) if (c.idBoard === board.id && kept(c.name)) cards.push({
-      id: c.id, shortLink: c.shortLink, name: c.name, desc: c.desc ?? '', closed: c.closed, idList: c.idList, idMembers: c.idMembers ?? [],
-      labels: (c.labels ?? []).map(({id, name, color}) => ({id, name, color})), due: c.due ?? null, dateLastActivity: c.dateLastActivity,
-      customFieldItems: c.customFieldItems ?? [], comments: c.badges?.comments ?? 0, attachments: c.badges?.attachments ?? 0
-    });
-    if (page.length < 1000) break;
-    before = page.map(c => c.id).sort()[0];
-  }
-  const uniqueCards = [...new Map(cards.map(card => [card.id, card])).values()];
+  const readTrello = async () => {
+    log('reading board metadata');
+    const [lists, members, boardLabels, customFields] = await settleAll([
+      trello.lists().then(rows => rows.map(({id, name, closed, pos}) => ({id, name, closed, pos}))),
+      trello.members(),
+      trello.labels().then(rows => rows.map(({id, name, color}) => ({id, name, color}))),
+      trello.customFields()
+    ]);
+    log('reading cards');
+    const cards: AdoptCard[] = [];
+    for (let before: string | undefined; ; ) {
+      const page = await trelloHttp.read<RawCard[]>(`/1/boards/${board.id}/cards?filter=all&fields=${cardFields}&customFieldItems=true&limit=1000${before ? `&before=${before}` : ''}`);
+      for (const c of page) if (c.idBoard === board.id && kept(c.name)) cards.push({
+        id: c.id, shortLink: c.shortLink, name: c.name, desc: c.desc ?? '', closed: c.closed, idList: c.idList, idMembers: c.idMembers ?? [],
+        labels: (c.labels ?? []).map(({id, name, color}) => ({id, name, color})), due: c.due ?? null, dateLastActivity: c.dateLastActivity,
+        customFieldItems: c.customFieldItems ?? [], comments: c.badges?.comments ?? 0, attachments: c.badges?.attachments ?? 0
+      });
+      if (page.length < 1000) break;
+      before = page.map(c => c.id).sort()[0];
+    }
+    return {lists, members, boardLabels, customFields, uniqueCards: [...new Map(cards.map(card => [card.id, card])).values()]};
+  };
+  const readJiraMeta = async () => {
+    log('reading project metadata');
+    const project = await jiraHttp.read<{id: string; key: string; name: string; issueTypes: {id: string; name: string}[]}>(`/rest/api/3/project/${encodeURIComponent(config.jira.projectKey)}`);
+    if (project.id !== config.jira.projectId) throw new GateRefusal('Project id in the configuration does not match the project key');
+    const [types, jiraUsers] = await settleAll([
+      jiraHttp.read<{id: string; statuses: {id: string; name: string; statusCategory: {key: string}}[]}[]>(`/rest/api/3/project/${encodeURIComponent(project.key)}/statuses`),
+      jira.assignable()
+    ]);
+    const statuses = [...new Map(types.flatMap(type => type.statuses).map(s => [s.id, {id: s.id, name: s.name, category: s.statusCategory.key}])).values()];
+    const fieldMap = new Map<string, JiraField>();
+    for (const type of project.issueTypes) {
+      for (let startAt = 0; ; ) {
+        const page = await jiraHttp.read<{fields: (Omit<JiraField, 'id'> & {fieldId: string})[]; total: number}>(`/rest/api/3/issue/createmeta/${project.id}/issuetypes/${type.id}?startAt=${startAt}&maxResults=100`);
+        for (const {fieldId, name, schema, allowedValues, operations, required} of page.fields) if (!fieldMap.has(fieldId)) fieldMap.set(fieldId, {id: fieldId, name, schema: schema as JiraFieldSchema, allowedValues, operations, required});
+        startAt += page.fields.length;
+        if (!page.fields.length || startAt >= page.total) break;
+      }
+    }
+    return {project, statuses, jiraUsers, jiraFields: [...fieldMap.values()]};
+  };
+  const [{lists, members, boardLabels, customFields, uniqueCards}, {project, statuses, jiraUsers, jiraFields}] = await settleAll([readTrello(), readJiraMeta()]);
+  const candidates = proposeFields(customFields, jiraFields).mappings.map(m => m.jira.id).filter(id => id.startsWith('customfield_'));
 
   log('reading issues');
   const issues: AdoptIssue[] = [];

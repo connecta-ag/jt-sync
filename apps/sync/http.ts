@@ -6,11 +6,68 @@ import { assertMutationPermit, type MutationPermit } from './gate.ts';
 export type Fetch = typeof fetch;
 export interface ReadFailure {provider: Provider; route: string; status: number | null; attempt: number; retrying: boolean}
 export interface RateLimitEvent {provider: Provider; waitMs: number}
+export interface HttpPacerOptions {
+  minSpacingMs?: number;
+  tokenMinFloor?: number;
+  /** Test-only: charge exact `requests * minSpacingMs` per reservation instead of production's extra `(requests - 1) * minSpacingMs` lead gap. */
+  exactWriteSlots?: boolean;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+/** Shared per-provider request pacer and backoff state. Default production spacing matches main (500 / 1,500 / 2,500 ms). */
+export class HttpPacer {
+  private slot: Promise<void> = Promise.resolve();
+  private nextAt = 0;
+  blockedUntil = 0;
+  tokenWindowUntil = 0;
+  readonly minSpacingMs: number;
+  readonly tokenMinFloor: number;
+  readonly exactWriteSlots: boolean;
+  private readonly now: () => number;
+  private readonly defaultSleep: (ms: number) => Promise<void>;
+
+  constructor(options: HttpPacerOptions = {}) {
+    this.minSpacingMs = options.minSpacingMs ?? 500;
+    this.tokenMinFloor = options.tokenMinFloor ?? 20;
+    this.exactWriteSlots = options.exactWriteSlots ?? false;
+    this.now = options.now ?? Date.now;
+    this.defaultSleep = options.sleep ?? (async ms => { await delay(ms); });
+  }
+
+  async reserve(requests = 1, sleep = this.defaultSleep): Promise<void> {
+    const lead = this.exactWriteSlots ? 0 : (requests - 1) * this.minSpacingMs;
+    const turn = this.slot.then(async () => {
+      while (true) {
+        const wait = Math.max(0, this.nextAt + lead - this.now(), this.blockedUntil - this.now(), this.tokenWindowUntil - this.now());
+        if (!wait) break;
+        await sleep(wait); // A concurrent 429 may extend the deadline while asleep.
+      }
+      this.nextAt = this.now() + requests * this.minSpacingMs;
+    });
+    this.slot = turn.catch(() => {});
+    await turn;
+  }
+
+  extendBlock(until: number): void { this.blockedUntil = Math.max(this.blockedUntil, until); }
+  extendTokenWindow(until: number): void { this.tokenWindowUntil = Math.max(this.tokenWindowUntil, until); }
+  isBlocked(now = this.now()): boolean { return this.blockedUntil > now; }
+}
+
+/** Awaits every parallel read before rethrowing the first rejection so no sibling request outlives its caller. */
+export async function settleAll<T extends readonly unknown[] | []>(promises: T): Promise<{-readonly [P in keyof T]: Awaited<T[P]>}> {
+  const results = await Promise.allSettled(promises) as PromiseSettledResult<unknown>[];
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
+  return results.map(result => (result as PromiseFulfilledResult<unknown>).value) as {-readonly [P in keyof T]: Awaited<T[P]>};
+}
+
 export interface HttpOptions {
   fetch?: Fetch;
   signal?: AbortSignal;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  minSpacingMs?: number;
+  tokenMinFloor?: number;
+  pacer?: HttpPacer;
   onReadFailure?: (failure: ReadFailure) => void;
   onRateLimit?: (event: RateLimitEvent) => void;
   /** Adoption planning: every request other than a plain GET read is refused before it reaches the network. */
@@ -44,34 +101,27 @@ export class Http {
   private readonly fetchFn: Fetch;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
-  private slot: Promise<void> = Promise.resolve();
-  private nextAt = 0;
-  private blockedUntil = 0;
-  private tokenWindowUntil = 0;
+  private readonly pacer: HttpPacer;
   private readonly pendingCounters = new Map<string, RequestCounters>();
   private readonly origin: string;
   clockOffsetMs?: number; // Provider Date header relative to the receiving clock, never credentials.
   /** The provider's current time from its last Date header, on this transport's own clock; undefined before any answer. */
   providerNow(): number | undefined { return this.clockOffsetMs === undefined ? undefined : this.now() + this.clockOffsetMs; }
+  private get blockedUntil(): number { return this.pacer.blockedUntil; }
+  private set blockedUntil(value: number) { this.pacer.blockedUntil = value; }
+  private get tokenWindowUntil(): number { return this.pacer.tokenWindowUntil; }
+  private set tokenWindowUntil(value: number) { this.pacer.tokenWindowUntil = value; }
 
   constructor(readonly provider: Provider, private readonly auth: {email: string; token: string} | {key: string; token: string}, private readonly options: HttpOptions = {}) {
     this.fetchFn = options.fetch ?? fetch;
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? (async ms => { await delay(ms, undefined, {signal: options.signal}); });
+    this.pacer = options.pacer ?? new HttpPacer({minSpacingMs: options.minSpacingMs, tokenMinFloor: options.tokenMinFloor, now: this.now, sleep: this.sleep});
     this.origin = provider === 'jira' ? jiraOrigin(options.jiraSite) : 'https://api.trello.com';
   }
 
   private async rateSlot(requests = 1): Promise<void> {
-    const turn = this.slot.then(async () => {
-      while (true) {
-        const wait = Math.max(0, this.nextAt + (requests - 1) * 500 - this.now(), this.blockedUntil - this.now(), this.tokenWindowUntil - this.now());
-        if (!wait) break;
-        await this.sleep(wait); // A concurrent 429 may extend the deadline while asleep.
-      }
-      this.nextAt = this.now() + requests * 500;
-    });
-    this.slot = turn.catch(() => {});
-    await turn;
+    await this.pacer.reserve(requests, this.sleep);
   }
 
   private counters(): RequestCounters {
@@ -124,6 +174,8 @@ export class Http {
     beforeSend?.();
     const headers: Record<string, string> = {Accept: 'application/json'};
     if ('email' in this.auth) headers.Authorization = `Basic ${Buffer.from(`${this.auth.email}:${this.auth.token}`).toString('base64')}`;
+    // Jira answers in the account's language (status names such as "Fertig") unless English is forced; the engine works with ids.
+    if (this.provider === 'jira') Object.assign(headers, {'Accept-Language': 'en', 'X-Force-Accept-Language': 'true'});
     if (body instanceof FormData && this.provider === 'jira') headers['X-Atlassian-Token'] = 'no-check';
     else if (body !== undefined && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
     const timeout = AbortSignal.timeout(30_000);
@@ -143,7 +195,7 @@ export class Http {
         if (/^\d+$/.test(remaining ?? '')) {
           const value = Number(remaining);
           counters.tokenRemainingMin = Math.min(counters.tokenRemainingMin ?? value, value);
-          if (value < 20) this.tokenWindowUntil = Math.max(this.tokenWindowUntil, this.now() + 10_000);
+          if (value < this.pacer.tokenMinFloor) this.pacer.extendTokenWindow(this.now() + 10_000);
         }
         if (/^\d+$/.test(max ?? '')) counters.tokenMax = Number(max);
       }
@@ -151,7 +203,7 @@ export class Http {
       if (Number.isFinite(date)) this.clockOffsetMs = date - this.now();
       if (response.status === 429) {
         const waitMs = retryAfter(response.headers.get('retry-after'), this.now());
-        this.blockedUntil = Math.max(this.blockedUntil, this.now() + waitMs);
+        this.pacer.extendBlock(this.now() + waitMs);
         this.options.onRateLimit?.({provider: this.provider, waitMs});
       }
       return response;
@@ -166,7 +218,7 @@ export class Http {
       await this.rateSlot();
       try {
         const response = await this.#send('GET', route);
-        if ([502, 503, 504].includes(response.status) && response.headers.has('retry-after')) this.blockedUntil = Math.max(this.blockedUntil, this.now() + retryAfter(response.headers.get('retry-after'), this.now()));
+        if ([502, 503, 504].includes(response.status) && response.headers.has('retry-after')) this.pacer.extendBlock(this.now() + retryAfter(response.headers.get('retry-after'), this.now()));
         return await this.decode<T>(response);
       } catch (error) {
         if (!(error instanceof ProviderError) || this.options.signal?.aborted || (!error.transientReadFailure && error.status !== null && ![429, 502, 503, 504].includes(error.status))) throw error;

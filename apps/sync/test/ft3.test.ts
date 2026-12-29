@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadConfig, validateConfig, type UserMapEntry } from '../config.ts';
 import { cardDate, zonedDate, zonedTime } from '../fields/due.ts';
-import { labelMap, labelValues, mergeLabels, ruleLabel } from '../fields/labels.ts';
-import { decidePeople } from '../fields/people.ts';
+import { labelMap, labelsHandler, labelValues, mergeLabels, ruleLabel } from '../fields/labels.ts';
+import { decidePeople, peopleHandler } from '../fields/people.ts';
+import type { CycleContext } from '../engine.ts';
 import { nameKey, proposeUsers } from '../users.ts';
 import { cardId, fixture, issueId, json, demoConfig } from './fixture.ts';
 
@@ -167,4 +168,108 @@ test('Gate: FT3 operations use add and remove routes and refuse a stale plan or 
   f.store.suspend(pair, 'Card archived');
   await assert.rejects(f.gate.execute({provider: 'trello', action: 'due', cardId, value: null}, {pair, expected: null}), /suspended/);
   assert.equal(f.writes().length, before);
+});
+
+test('labelsHandler reads board labels afresh each cycle: rename, deletion and duplicate names never act on stale ids', async t => {
+  const f = fixture(t);
+  f.config.users = [];
+  const pair = f.store.addPair(f.config.flow, cardId, issueId);
+  f.store.setBaseline(pair.id, 'labels', []);
+  let labelReads = 0;
+  let boardLabels: {id: string; name: string; color: null}[] = [{id: 'l1', name: 'Finance', color: null}, {id: 'l2', name: 'Ops', color: null}];
+  const added: string[] = [];
+  const runtime = {
+    gate: f.gate,
+    jira: {url: () => 'https://example.atlassian.net/browse/DEMO-1'},
+    trello: {
+      labels: async () => { labelReads++; return boardLabels.map(l => ({...l})); },
+      addLabel: async (_cardId: string, labelId: string) => { added.push(labelId); return {sent: true, value: {}}; }
+    }
+  } as unknown as CycleContext['runtime'];
+  const runCycle = async (issueLabels: string[]) => {
+    const card = {id: cardId, idBoard: f.config.trello.boardId, idList: f.config.trello.defaultListId, name: 'x', desc: '', shortLink: 'abc', closed: false, dateLastActivity: '2026-12-20T00:00:00Z', url: 'https://trello.com/c/abc', labels: [], idMembers: []};
+    const issue = {id: issueId, key: 'DEMO-1', fields: {project: {id: f.config.jira.projectId}, security: null, summary: 'x', updated: '2026-12-20T00:01:00Z', created: '2026-12-20T00:00:00Z', description: null, status: {id: '10100', name: 'Backlog', statusCategory: {key: 'new'}}, labels: issueLabels, assignee: null}};
+    const c: CycleContext = {config: f.config, store: f.store, runtime, pairs: [pair], cards: [card], issues: [issue], cardMap: new Map([[cardId, card]]), issueMap: new Map([[issueId, issue]])};
+    await labelsHandler.run(c);
+  };
+  await runCycle([]);
+  assert.equal(labelReads, 1);
+  boardLabels = [{id: 'l1', name: 'Legal', color: null}, {id: 'l2', name: 'Ops', color: null}];
+  await runCycle(['Finance']);
+  assert.equal(labelReads, 2);
+  assert.deepEqual(added, []);
+  boardLabels = [{id: 'l1', name: 'Legal', color: null}];
+  await runCycle(['Ops']);
+  assert.equal(labelReads, 3);
+  assert.deepEqual(added, []);
+  boardLabels = [{id: 'l1', name: 'Legal', color: null}, {id: 'l3', name: 'Legal', color: null}];
+  await runCycle(['Legal']);
+  assert.equal(labelReads, 4);
+  assert.deepEqual(added, []);
+  assert.equal(f.store.baseline(pair.id, 'labels')?.heldReason, null);
+});
+
+test('peopleHandler caches display-only board members across cycles while WriteGate blocks adding a removed member', async t => {
+  const f = fixture(t);
+  f.config.users = [];
+  const pair = f.store.addPair(f.config.flow, cardId, issueId);
+  f.store.setBaseline(pair.id, 'people', {members: [], assignee: null});
+  let memberReads = 0;
+  let boardMembers = [{id: stranger, fullName: 'Shared'}];
+  const runtime = {
+    gate: f.gate,
+    jira: {url: () => 'https://example.atlassian.net/browse/DEMO-1'},
+    trello: {members: async () => { memberReads++; return boardMembers; }}
+  } as unknown as CycleContext['runtime'];
+  const runCycle = async (cardMembers: string[]) => {
+    const card = {id: cardId, idBoard: f.config.trello.boardId, idList: f.config.trello.defaultListId, name: 'x', desc: '', shortLink: 'abc', closed: false, dateLastActivity: '2026-12-20T00:00:00Z', url: 'https://trello.com/c/abc', labels: [], idMembers: cardMembers};
+    const issue = {id: issueId, key: 'DEMO-1', fields: {project: {id: f.config.jira.projectId}, security: null, summary: 'x', updated: '2026-12-20T00:00:00Z', created: '2026-12-20T00:00:00Z', description: null, status: {id: '10100', name: 'Backlog', statusCategory: {key: 'new'}}, labels: [], assignee: null}};
+    const c: CycleContext = {config: f.config, store: f.store, runtime, pairs: [pair], cards: [card], issues: [issue], cardMap: new Map([[cardId, card]]), issueMap: new Map([[issueId, issue]])};
+    await peopleHandler.run(c);
+  };
+  await runCycle([stranger]);
+  await runCycle([stranger]);
+  assert.equal(memberReads, 1, 'Second cycle reuses runtime-cached display members');
+  boardMembers = [...boardMembers, {id: 'd'.repeat(24), fullName: 'Newcomer'}];
+  await runCycle([stranger, 'd'.repeat(24)]);
+  assert.equal(memberReads, 2);
+
+  const removedMember = 'e'.repeat(24);
+  const f2 = fixture(t, async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (init?.method === 'GET' && path.endsWith(`/cards/${cardId}`)) return json({id: cardId, idBoard: f.config.trello.boardId, closed: false, idMembers: []});
+    if (init?.method === 'GET' && path.endsWith(`/boards/${f.config.trello.boardId}/members`)) return json([]);
+    if (init?.method === 'GET' && path.startsWith(`/rest/api/3/issue/${issueId}`)) return json({id: issueId, fields: {project: {id: f.config.jira.projectId}, security: null, summary: 'x'}});
+    throw new Error(`Unexpected ${init?.method} ${path}`);
+  });
+  const pair2 = f2.store.addPair(f2.config.flow, cardId, issueId);
+  await assert.rejects(f2.gate.execute({provider: 'trello', action: 'add-member', cardId, childId: removedMember}, {pair: pair2.id, expected: []}), /not a member of the card board/);
+  assert.equal(f2.writes().length, 0);
+});
+
+test('peopleHandler refreshes board members at most once per cycle when multiple cards carry an unknown former member', async t => {
+  const f = fixture(t);
+  f.config.users = [];
+  const formerMember = '9'.repeat(24);
+  const pairs = [1, 2, 3].map(n => {
+    const cId = `${n}`.repeat(24), iId = `${90000 + n}`;
+    const pair = f.store.addPair(f.config.flow, cId, iId);
+    f.store.setBaseline(pair.id, 'people', {members: [], assignee: null});
+    return {pair, cId, iId};
+  });
+  let memberReads = 0;
+  const runtime = {
+    gate: f.gate,
+    jira: {url: (key: string) => `https://example.atlassian.net/browse/${key}`},
+    trello: {members: async () => { memberReads++; return [{id: stranger, fullName: 'Active'}]; }}
+  } as unknown as CycleContext['runtime'];
+  const buildContext = (cardMembers: string[]): CycleContext => {
+    const cards = pairs.map(({cId}) => ({id: cId, idBoard: f.config.trello.boardId, idList: f.config.trello.defaultListId, name: 'x', desc: '', shortLink: 'abc', closed: false, dateLastActivity: '2026-12-20T00:00:00Z', url: 'https://trello.com/c/abc', labels: [], idMembers: cardMembers}));
+    const issues = pairs.map(({iId}, idx) => ({id: iId, key: `DEMO-${idx + 1}`, fields: {project: {id: f.config.jira.projectId}, security: null, summary: 'x', updated: '2026-12-20T00:00:00Z', created: '2026-12-20T00:00:00Z', description: null, status: {id: '10100', name: 'Backlog', statusCategory: {key: 'new'}}, labels: [], assignee: null}}));
+    return {config: f.config, store: f.store, runtime, pairs: pairs.map(p => p.pair), cards, issues, cardMap: new Map(cards.map(c => [c.id, c])), issueMap: new Map(issues.map(i => [i.id, i]))};
+  };
+  await peopleHandler.run(buildContext([stranger]));
+  assert.equal(memberReads, 1);
+  await peopleHandler.run(buildContext([formerMember]));
+  assert.equal(memberReads, 2, 'Three cards with the same unknown former member must trigger exactly one member refresh in the cycle');
 });

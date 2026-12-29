@@ -193,9 +193,10 @@ test('FT5 non-clearable Jira field: clearing observes both sides, then either re
   const side = (value: string | null, time = '2026-11-13T10:00:00Z') => ({value, updatedAt: time});
   const clear = customDecision(m, {value: o1, jiraValue: o1}, side(null), side(o1));
   assert.equal(clear.cannotClear, true);
-  // The handler saves these two observed sides without an applied write or a persistent hold.
+  // The handler saves these two observed sides without an applied write. A side that is empty in the baseline too is
+  // no clear: the handler keeps the hold of a refused clear itself and holds nothing for a card that never had a value.
   const observed = {value: null, jiraValue: o1};
-  assert.equal(customDecision(m, observed, side(null), side(o1)).cannotClear, true);
+  assert.deepEqual([customDecision(m, observed, side(null), side(o1)).cannotClear, customDecision(m, observed, side(null), side(o1)).decision], [false, {kind: 'keep'}]);
   assert.deepEqual(customDecision(m, observed, side(o2), side(o1)).decision, {kind: 'write', target: 'jira', value: o2});
   const reverse = customDecision(m, observed, side(null), side(o2));
   assert.equal(reverse.cannotClear, false);

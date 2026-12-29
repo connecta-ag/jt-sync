@@ -315,3 +315,29 @@ test('Breaker counts only sent writes per field; footer writes have their own fi
   await f.gate.execute({provider: 'trello', action: 'desc', cardId, value: 'dry'}, {pair: pair.id, expected: 'human', footerLink});
   assert.equal(f.store.fieldWrites(pair.id, 'footer', 0), 1);
 });
+
+test('Counterpart transport is always reserved before scope() so no rate wait can happen after observedOld is read', async t => {
+  const f = fixture(t);
+  let jiraTime = 0, trelloTime = 0;
+  const events: string[] = [];
+  const jira = new Http('jira', {email: 'unit', token: 'unit'}, {
+    jiraSite: f.config.jira.site,
+    now: () => jiraTime,
+    sleep: async ms => { events.push('jira-wait'); jiraTime += ms; },
+    fetch: async () => { events.push('jira-fetch'); return json({id: issueId, key: 'DEMO-1', fields: {project: {id: f.config.jira.projectId}, security: null, summary: 'old'}}); }
+  });
+  const trello = new Http('trello', {key: 'unit', token: 'unit'}, {
+    now: () => trelloTime,
+    sleep: async ms => { events.push('trello-wait'); trelloTime += ms; },
+    fetch: async (_url, init) => { events.push(`trello-${init?.method}`); return json({id: cardId, idBoard: f.config.trello.boardId, closed: false, name: 'old'}); }
+  });
+  // Put both transports in cooldown so every reserve() emits a wait event.
+  await jira.read('/rest/api/3/myself');
+  await trello.read('/1/members/me');
+  events.length = 0;
+  const gate = new WriteGate(f.config, f.store, {jira, trello});
+  // When a target alias has no context.pair and resolves to a stored pair only during scope(), jira-wait still happens strictly before trello-GET.
+  f.store.addPair(f.config.flow, cardId, issueId);
+  await gate.execute({provider: 'trello', action: 'name', cardId: 'short-alias', value: 'updated'}, {expected: 'old'});
+  assert.ok(events.indexOf('jira-wait') !== -1 && events.indexOf('jira-wait') < events.indexOf('trello-GET'), `Expected jira-wait before trello-GET, got ${events.join(', ')}`);
+});

@@ -46,6 +46,8 @@ export interface SyncConfig {
   footerFields?: FooterField[];
   /** FT3: only confirmed entries are used. */
   users?: UserMapEntry[];
+  /** A board dropdown that names the responsible person (e.g. "Task owner"): it leads the Jira assignee. */
+  owner?: OwnerField;
   /** FT3: explicit pairs override the name rule; board labels are created only when the switch is on. */
   labels?: { map?: { trello: string; jira: string }[]; createMissingBoardLabels?: boolean };
   /** FT3: a Jira date becomes this wall time in this zone on the card. */
@@ -120,6 +122,22 @@ function validateFooterFields(fields: unknown, mappings: CustomFieldMapping[] = 
   }
 }
 export interface UserMapEntry { trelloMemberId: string; jiraAccountId: string; displayName: string; confirmed: boolean }
+/** One board dropdown field; each mapped option stands for one confirmed person of `users` (by Trello member id). */
+export interface OwnerField { trelloFieldId: string; options: { optionId: string; trelloMemberId: string }[] }
+function validateOwner(owner: unknown, users: UserMapEntry[] = [], mappings: CustomFieldMapping[] = []): void {
+  if (owner === undefined) return;
+  const o = owner as OwnerField, id = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v);
+  if (!o || typeof o !== 'object' || Array.isArray(o) || Object.keys(o).some(key => key !== 'trelloFieldId' && key !== 'options')
+    || !id(o.trelloFieldId) || !Array.isArray(o.options) || !o.options.length) throw new ConfigError('Invalid owner field');
+  if (mappings.some(mapping => mapping.trelloFieldId === o.trelloFieldId)) throw new ConfigError('The owner field cannot also be mapped in customFields');
+  const confirmed = new Set(users.filter(user => user.confirmed).map(user => user.trelloMemberId)), options = new Set<string>(), members = new Set<string>();
+  for (const option of o.options) {
+    if (!option || !id(option.optionId) || !id(option.trelloMemberId) || Object.keys(option).some(key => key !== 'optionId' && key !== 'trelloMemberId')
+      || options.has(option.optionId) || members.has(option.trelloMemberId)) throw new ConfigError('Invalid or duplicate owner option');
+    if (!confirmed.has(option.trelloMemberId)) throw new ConfigError('An owner option must name a confirmed person of the user map');
+    options.add(option.optionId); members.add(option.trelloMemberId);
+  }
+}
 
 export function expandPath(value: string): string {
   return resolve(value.startsWith('~/') ? homedir() + value.slice(1) : value);
@@ -276,6 +294,7 @@ export function validateConfig(value: unknown, approved: readonly ApprovedFlow[]
   const c = value as SyncConfig | undefined;
   validateCustomFields(c?.customFields);
   validateFooterFields(c?.footerFields, c?.customFields);
+  validateOwner(c?.owner, c?.users, c?.customFields);
   const only = (values: unknown, expected: string) => Array.isArray(values) && values.length === 1 && values[0] === expected;
   if (!c || typeof c.flow !== 'string' || !/^[a-z0-9-]+$/.test(c.flow)
     || !validJiraSite(c.jira?.site) || c.jira.site !== normalizeJiraSite(c.jira.site)

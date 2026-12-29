@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { adoptionOptions, applyAdoption, archivedSuspension, footerPairsPerCycle, manualEvidence, releasePlan, separateCard, separateIssue, startingValues, type AdoptRule } from '../adopt-apply.ts';
+import { adoptionOptions, applyAdoption, archivedSuspension, footerPairsPerCycle, formatApply, manualEvidence, releasePlan, separateCard, separateIssue, startingValues, type AdoptRule } from '../adopt-apply.ts';
 import { cardFooters, type AdoptionPlan } from '../adopt.ts';
 import { ownsCard } from '../adopt-footer.ts';
 import type { AdoptionInput } from '../adopt-read.ts';
@@ -9,7 +9,7 @@ import type { JiraIssue } from '../clients/jira.ts';
 import type { TrelloCard } from '../clients/trello.ts';
 import type { SyncConfig } from '../config.ts';
 import { threeWay } from '../field-sync.ts';
-import { cardBody, issueBody, sameBlocks } from '../fields/description.ts';
+import { cardBody, descriptionHold, issueBody, sameBlocks } from '../fields/description.ts';
 import { decidePeople, type PeopleState } from '../fields/people.ts';
 import { mergeLabels } from '../fields/labels.ts';
 import { appendAdf, appendMarkdown, parseAdf, parseMarkdown, type Adf } from '../footer.ts';
@@ -58,6 +58,41 @@ test('Card footers: the real Unito shapes are separated and the body stays the s
     const both = separateCard(code + '\n\nMore text\n\n' + unitoCard('ACME-7'));
     assert.ok(both.ok && both.footer === 'unito-last' && both.body.includes(indent + unitoCard('ACME-6')));
   }
+});
+
+test('Issue footers: the attachment row Unito writes (the card\'s Trello files, and links named by their own address) belongs to the footer; any other link does not', () => {
+  const file = (name: string, href = `https://trello.com/1/cards/${'a1'.repeat(12)}/attachments/${'b2'.repeat(12)}/download/${name}`) =>
+    ({type: 'text', text: name, marks: [{type: 'link', attrs: {href}}, ...grey]});
+  const sep = {type: 'text', text: ' | ', marks: grey};
+  const withFiles = (...row: object[]) => {
+    const footer = unitoIssue('card0001', ['Task owner: J. Doe']);
+    footer.content.push({type: 'hardBreak'}, {type: 'text', text: '┆'}, {type: 'text', text: 'Attachments: ', marks: grey}, ...row as never[]);
+    return separateIssue(doc(para('Body'), footer));
+  };
+  for (const row of [[file('original-email.eml')], [file('a.csv'), sep, file('b.csv'), sep, file('scheduler.png')]]) {
+    const result = withFiles(...row);
+    assert.ok(result.ok && result.footer === 'unito-last');
+    assert.deepEqual(result.body.content, [para('Body')]);
+  }
+  const web = 'https://app.example.org/prototypes/redesign/careers.html#';
+  for (const row of [[file('graphic.png'), sep, file('graphic.png'), sep, file(web.replaceAll('/', '&#x2F;'), web)], [file(web, web)], [file('https://example.org/a?b=1&amp;c=2', 'https://example.org/a?b=1&c=2')]]) {
+    const result = withFiles(...row);
+    assert.ok(result.ok && result.footer === 'unito-last');
+    assert.deepEqual(result.body.content, [para('Body')]);
+  }
+  assert.equal(withFiles(file('https://example.org/other', web)).ok, false);
+  assert.equal(withFiles(file('https:&amp;#x2F;&amp;#x2F;example.org', 'https://example.org')).ok, false, 'Entities are decoded once');
+  assert.equal(withFiles(file('javascript:alert(1)', 'javascript:alert(1)')).ok, false);
+  assert.equal(withFiles(file('mailto:a@example.org', 'mailto:a@example.org')).ok, false);
+  assert.equal(withFiles(file('report.pdf', 'https://example.org/report.pdf')).ok, false);
+  assert.equal(withFiles(file('a.csv', `http://trello.com/1/cards/${'a1'.repeat(12)}/attachments/${'b2'.repeat(12)}/download/a.csv`)).ok, false);
+  assert.equal(withFiles(file('card', 'https://trello.com/c/abcd1234')).ok, false);
+  assert.equal(withFiles(file('a.csv'), {type: 'text', text: ' and see ', marks: grey}, file('b.csv')).ok, false);
+  assert.equal(withFiles(file('a.csv'), sep, {type: 'text', text: 'b.csv', marks: grey}).ok, false);
+  assert.equal(withFiles().ok, false);
+  const linkedOwner = unitoIssue('card0001');
+  linkedOwner.content.push({type: 'hardBreak'}, {type: 'text', text: '┆'}, {type: 'text', text: 'Task owner: ', marks: grey}, file('J. Doe') as never);
+  assert.equal(separateIssue(doc(para('Body'), linkedOwner)).ok, false);
 });
 
 test('Issue footers: rows such as Task owner belong to the footer, other text in the paragraph stops the separation', () => {
@@ -112,6 +147,30 @@ test('Starting values: the engine three way rule then writes the winner of each 
     assert.deepEqual(winner === 'trello' ? merged.jira : merged.trello, winner === 'trello' ? ['Frontend_Development'] : ['Konzept']);
     assert.ok(start.equal.includes('status') && start.equal.includes('due') && start.equal.includes('people'));
     assert.equal(start.differences.find(d => d.field === 'labels')!.writes, winner === 'trello' ? 1 : 2, 'One Jira label update, or one add and one remove on the card');
+  }
+});
+
+test('Starting values: a card image line and a Jira image block at the same place are equal, with one value per side', () => {
+  const image = `![image.webp](https://trello.com/1/cards/${'a'.repeat(24)}/attachments/${'b'.repeat(24)}/download/image.webp)`;
+  const media = {type: 'mediaSingle', attrs: {layout: 'center'}, content: [{type: 'media', attrs: {id: 'm', type: 'file', collection: 'c'}}]};
+  const c = card(5, ''), i = issue(5, null);
+  const bodies = (text: string) => ({trello: cardBody(`Same text\n\n${image}`), jira: issueBody(doc(para(text), media))});
+  for (const rule of ['trelloLeads', 'lastChanged'] as AdoptRule[]) {
+    const same = bodies('Same text'), start = startingValues(config(), defs, c, i, same, rule, 'jira');
+    assert.ok(start.equal.includes('description'), rule);
+    assert.equal(start.differences.some(d => d.field === 'description'), false, rule);
+    assert.equal(start.expectedWrites, 0, rule);
+    assert.deepEqual(start.values.description, {trello: same.trello.blocks, jira: same.jira.blocks}, rule);
+    const other = bodies('Other text'), differs = startingValues(config(), defs, c, i, other, rule, 'jira');
+    assert.equal(differs.equal.includes('description'), false, rule);
+    const loser = rule === 'trelloLeads' ? other.jira.blocks : other.trello.blocks;
+    assert.deepEqual(differs.values.description, {trello: loser, jira: loser}, rule);
+    assert.deepEqual(differs.differences.find(d => d.field === 'description'), {field: 'description', target: rule === 'trelloLeads' ? 'jira' : 'trello', writes: 1}, rule);
+    const decision = threeWay(loser, {value: other.trello.blocks, updatedAt: '2026-11-13T12:00:00Z'}, {value: other.jira.blocks, updatedAt: '2026-11-13T12:30:00Z'}, sameBlocks, loser);
+    assert.equal(decision.kind === 'write' && decision.target, rule === 'trelloLeads' ? 'jira' : 'trello', rule);
+    assert.equal(descriptionHold(decision, other.trello, other.jira), undefined, rule);
+    const extra = {trello: cardBody(`Same text\n\n${image}\n\n${image}`), jira: other.jira}, held = startingValues(config(), defs, c, i, extra, 'trelloLeads', 'jira');
+    assert.deepEqual(held.differences.find(d => d.field === 'description'), {field: 'description', target: null, writes: 0, note: 'held: the engine refuses this write'}, rule);
   }
 });
 
@@ -214,6 +273,35 @@ test('Footer pacing through the real gate: 30 pairs, 60 adoption writes, no loop
   assert.deepEqual(await trello.setDescription(last.card_id, value.desc('old'), {pair: last.id, expected: 'old', adoption: true}), {sent: false, reason: 'deferred'});
   assert.equal(f.writes().length - sentBefore, 40);
   assert.equal(f.store.pauseReason(f.config.flow), undefined);
+});
+
+test('Footer pacing through the real gate: 120 pairs in adopt-apply\'s own cycles never count as capped, so the loop breaker stays quiet', async t => {
+  const fetchFn: Fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if ((init?.method ?? 'GET') !== 'GET') return new Response(null, {status: 204});
+    const cardMatch = url.pathname.match(/^\/1\/cards\/([a-f0-9]{24})$/), issueMatch = url.pathname.match(/^\/rest\/api\/3\/issue\/(\d+)$/);
+    if (cardMatch) return json({id: cardMatch[1], idBoard: f.config.trello.boardId, closed: false, desc: 'old', name: 'x'});
+    if (issueMatch) return json({id: issueMatch[1], fields: {project: {id: f.config.jira.projectId}, security: null, description: null, summary: 'x'}});
+    return json({});
+  };
+  const f = fixture(t, fetchFn);
+  const { TrelloClient } = await import('../clients/trello.ts'), { JiraClient } = await import('../clients/jira.ts');
+  const trello = new TrelloClient(f.config, f.trello, f.gate), jira = new JiraClient(f.config, f.jira, f.gate);
+  const { footerAttemptsPerCycle } = await import('../adopt-apply.ts'), { writesPerCycle } = await import('../gate.ts');
+  assert.ok(footerAttemptsPerCycle < writesPerCycle, 'A full adoption cycle must stay below the soft limit');
+  const pairs = Array.from({length: 120}, (_, n) => f.store.importPair(f.config.flow, n.toString(16).padStart(24, 'a'), String(8000 + n), `DEMO-${8000 + n}`, 'https://trello.com/c/x', adoptionSuspension));
+  let attempts = footerAttemptsPerCycle, cycles = 0;
+  for (const pair of pairs) {
+    if (attempts + 2 > footerAttemptsPerCycle) { await f.gate.beginCycle(); attempts = 0; cycles++; }
+    const value = footerFor(pair.card_id, pair.issue_id, 'DEMO-1');
+    assert.equal((await trello.setDescription(pair.card_id, value.desc('old'), {pair: pair.id, expected: 'old', adoption: true})).sent, true);
+    assert.equal((await jira.setDescription(pair.issue_id, value.adf(null), {pair: pair.id, expected: null, adoption: true, quiet: true})).sent, true);
+    attempts += 2;
+  }
+  assert.ok(cycles > 5, 'More adoption cycles than the breaker tolerates capped ones');
+  assert.equal(f.writes().length, 240);
+  assert.equal(f.store.pauseReason(f.config.flow), undefined);
+  assert.equal(f.store.cursor<number>(f.config.flow, 'cappedCycles') ?? 0, 0);
 });
 
 /** In-memory clients and the fresh full read: the runner's logic and the state file, without a provider. */
@@ -349,12 +437,17 @@ test('Review 1: a Jira footer paragraph with extra content (smart link, mark, at
   assert.equal(separateCard('Body\n' + unitoCard('DEMO-31')).ok, false);
 });
 
-test('Review 2: the fresh full read decides; a competing card or issue that appeared after the plan makes the pair ambiguous and skipped', async t => {
-  const f = fixture(t), c = card(41, 'Body\n\n' + unitoCard('DEMO-41')), i = issue(41, doc(para('Body'), unitoIssue('card0041')));
+test('Review 2: the fresh full read decides; an issue that names a second card, or a second issue naming the card, after the plan makes the pair ambiguous and skipped', async t => {
+  const f = fixture(t), c = card(41, 'Body\n\n' + unitoCard('DEMO-41')), i = issue(41, doc(para('Body'), unitoIssue('card0041'), unitoIssue('card0042')));
   const other = card(42, 'Other\n\n' + unitoCard('DEMO-41'));
   const w = world([c, other], [i]);
   const a = await run(f, config(), planOf([[c, i]]), w);
   assert.equal(a.adopted.length, 0); assert.match(a.skipped[0].reason, /^now ambiguous/); assert.deepEqual(w.writes, []);
+  const f3 = fixture(t), c3 = card(45, 'Body\n\n' + unitoCard('DEMO-45')), i3 = issue(45, doc(para('Body'), unitoIssue('card0045')));
+  const claimant = card(46, 'Other\n\n' + unitoCard('DEMO-45')), untouched = claimant.desc;
+  const w3 = world([c3, claimant], [i3]);
+  const d = await run(f3, config(), planOf([[c3, i3]]), w3);
+  assert.deepEqual([d.adopted.map(r => r.issue), w3.writes, claimant.desc, f3.store.pairs(f3.config.flow).length], [['DEMO-45'], ['trello card0045', 'jira DEMO-45'], untouched, 1]);
   const f2 = fixture(t), bare = card(43, 'Body'), j = issue(43, doc(para('Body'), unitoIssue('card0043'))), copy = issue(44, doc(para('Other'), unitoIssue('card0043')));
   const w2 = world([bare], [j, copy]);
   const b = await run(f2, config(), planOf([[bare, j]], 'repairable'), w2);
@@ -443,6 +536,58 @@ test('Remark 8: no further release with engine writes before the engine has comp
   assert.match(waiting.deferred[0].reason, /waiting until the engine has completed a cycle/);
   f.store.setCursor(cfg.flow, 'completedCycles', (f.store.cursor<number>(cfg.flow, 'completedCycles') ?? 0) + 1);
   assert.deepEqual((await run(f, cfg, planOf([a, b]), w2)).adopted.map(r => r.issue), ['DEMO-82']);
+});
+
+test('Deferred by the release budget: stored as waiting in the adoption suspension, nothing written, a later run adopts them', async t => {
+  const f = fixture(t), cfg = config();
+  const mk = (n: number) => [card(n, 'Card text\n\n' + unitoCard(`DEMO-${n}`)), issue(n, doc(para('Issue text'), unitoIssue(`card${String(n).padStart(4, '0')}`)))] as [TrelloCard, JiraIssue];
+  const pairs = Array.from({length: 42}, (_, n) => mk(101 + n)), late = pairs.slice(40).map(([c]) => c.shortLink);
+  const w = world(pairs.map(([c]) => c), pairs.map(([, i]) => i));
+  const dry = await run(f, cfg, planOf(pairs), w, {dryRun: true});
+  assert.equal(dry.deferred.length, 2);
+  assert.deepEqual([f.store.pairs(cfg.flow).length, w.writes.length], [0, 0], 'a dry run stores nothing');
+  const first = await run(f, cfg, planOf(pairs), w);
+  assert.deepEqual([first.adopted.length, first.deferred.length], [40, 2]);
+  assert.match(first.deferred[0].reason, /release budget of 40 engine writes used/);
+  for (const [c] of pairs.slice(40)) {
+    const pair = f.store.pairs(cfg.flow).find(p => p.card_id === c.id)!;
+    assert.equal(f.store.suspension(pair.id), adoptionSuspension, 'waiting: the engine skips it and the web UI counts it');
+    assert.equal(f.store.baseline(pair.id, 'title'), undefined, 'no starting values yet');
+    assert.equal(f.store.holdReason('trello', c.id, 'adoption'), undefined, 'not held');
+  }
+  assert.equal(w.writes.filter(write => late.some(short => write.endsWith(short) || write.endsWith(`DEMO-${Number(short.slice(4))}`))).length, 0, 'nothing written for them');
+  assert.ok(formatApply(first, {rule: 'trelloLeads', archived: 'suspended', dryRun: false}).includes(`  deferred DEMO-141 / ${late[0]}: release budget of 40 engine writes used; run again after the engine's next cycle`));
+  const again = await run(f, cfg, planOf(pairs), w);
+  assert.deepEqual([again.adopted.length, again.deferred.map(d => d.reason)], [0, ['waiting until the engine has completed a cycle after the previous release', 'waiting until the engine has completed a cycle after the previous release']]);
+  assert.equal(f.store.pairs(cfg.flow).length, 42, 'no second import');
+  f.store.setCursor(cfg.flow, 'completedCycles', (f.store.cursor<number>(cfg.flow, 'completedCycles') ?? 0) + 1);
+  const last = await run(f, cfg, planOf(pairs), w);
+  assert.deepEqual(last.adopted.map(r => r.card), late);
+  for (const [c] of pairs.slice(40)) assert.equal(f.store.suspension(f.store.pairs(cfg.flow).find(p => p.card_id === c.id)!.id), undefined);
+});
+
+test('Owner field: the dry run and the apply count the same owner write and seed the owner key', async t => {
+  const f = fixture(t), [A, B] = ['a', 'b'].map(l => l.repeat(24)), field = 'f'.repeat(24);
+  const users = [A, B].map((id, n) => ({trelloMemberId: id, jiraAccountId: `acc-${n}`, displayName: String(n), confirmed: true}));
+  const cfg = config({users, owner: {trelloFieldId: field, options: [{optionId: '1'.repeat(24), trelloMemberId: A}, {optionId: '2'.repeat(24), trelloMemberId: B}]}});
+  const c = card(161, 'Text\n\n' + unitoCard('DEMO-161'), {idMembers: [A, B], customFieldItems: [{idCustomField: field, idValue: '2'.repeat(24)}]});
+  const i = issue(161, doc(para('Text'), unitoIssue('card0161')), {assignee: {accountId: 'acc-0', displayName: '0'}});
+  const w = world([c], [i]);
+  const dry = await run(f, cfg, planOf([[c, i]]), w, {dryRun: true}), applied = await run(f, cfg, planOf([[c, i]]), w);
+  for (const result of [dry, applied]) {
+    assert.deepEqual(result.fields.people, {equal: 0, toJira: 1, toTrello: 0, notWritten: 0});
+    assert.equal(result.expectedEngineWrites, 1);
+  }
+  assert.deepEqual(f.store.baseline(f.store.pairs(cfg.flow)[0].id, 'people')?.value, {members: [A, B], assignee: 'acc-0', owner: null});
+});
+
+test('Deferred by --limit: not stored, so the next limited run keeps its meaning', async t => {
+  const f = fixture(t), cfg = config();
+  const mk = (n: number) => [card(n, 'Card text\n\n' + unitoCard(`DEMO-${n}`)), issue(n, doc(para('Issue text'), unitoIssue(`card${String(n).padStart(4, '0')}`)))] as [TrelloCard, JiraIssue];
+  const pairs = [mk(151), mk(152), mk(153)];
+  const result = await run(f, cfg, planOf(pairs), world(pairs.map(([c]) => c), pairs.map(([, i]) => i)), {limit: 1});
+  assert.deepEqual([result.adopted.length, result.deferred.map(d => d.reason)], [1, ['--limit reached', '--limit reached']]);
+  assert.equal(f.store.pairs(cfg.flow).length, 1);
 });
 
 test('Defaults: Trello leads and archived pairs suspended; the flow configuration and then the command line override them', () => {

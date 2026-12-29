@@ -72,9 +72,13 @@ export class TrelloClient {
   addComment(cardId: string, text: string, context?: WriteContext): Promise<WriteResult<TrelloComment>> { return this.gate.execute({provider: 'trello', action: 'comment', cardId, text}, context); }
   attachFile(cardId: string, name: string, text: string): Promise<WriteResult<TrelloAttachment>> { return this.gate.execute({provider: 'trello', action: 'attach-file', cardId, name, text}); }
   attachLink(cardId: string, name: string, url: string): Promise<WriteResult<TrelloAttachment>> { return this.gate.execute({provider: 'trello', action: 'attach-link', cardId, name, url}); }
-  /** The card's own creation action. A copy, and a card made from a template, carry copyCard with the source card. */
+  /**
+   * The card's own creation action. A copy, and a card made from a template, carry copyCard with the source card;
+   * a card sent to the board's e-mail address carries emailCard, one made from a checklist item
+   * convertToCardFromCheckItem. Trello returns only the types named here, by their full names.
+   */
   async creation(cardId: string): Promise<CardCreation | undefined> {
-    const actions = await this.http.read<{type?: string; idMemberCreator?: string; date: string; data: {board?: {id: string}; cardSource?: {id?: string}}}[]>(`/1/cards/${encodeURIComponent(cardId)}/actions?filter=createCard,copyCard,convertToCard&limit=1000`);
+    const actions = await this.http.read<{type?: string; idMemberCreator?: string; date: string; data: {board?: {id: string}; cardSource?: {id?: string}}}[]>(`/1/cards/${encodeURIComponent(cardId)}/actions?filter=createCard,copyCard,convertToCardFromCheckItem,emailCard&limit=1000`);
     const action = actions.at(-1);
     return action?.data.board ? {date: action.date, boardId: action.data.board.id, type: action.type ?? null, sourceId: action.data.cardSource?.id ?? null, memberId: action.idMemberCreator ?? null} : undefined;
   }

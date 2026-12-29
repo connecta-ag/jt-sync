@@ -1,6 +1,6 @@
 import { parseMarkdown, toMarkdown } from '../../packages/content/markdown.ts';
 import { canonicalJson } from '../../packages/content/field-values.ts';
-import { document, inline, safeUrl, type Block as DomainBlock, type Inline } from '../../packages/content/canonical.ts';
+import { document, inline, safeMailto, safeUrl, type Block as DomainBlock, type Inline } from '../../packages/content/canonical.ts';
 
 export type Block = Exclude<DomainBlock, {type: 'list'}> | {type: 'rule'} | {type: 'list'; ordered: boolean; start: number; items: Block[][]};
 export const emptyLinkTitle = (value: unknown) => typeof value === 'string' && /^[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]*$/u.test(value);
@@ -27,9 +27,11 @@ function outsideCode(text: string, pattern: RegExp, rewrite: (match: RegExpExecA
 /** Adapt only supported additions; shared converters retain their loss guards for everything else. */
 export function markdownContent(source: string): {blocks: Block[]; loss: ReturnType<typeof parseMarkdown>['loss']} {
   const sourceLines = source.replace(/\r\n?/g, '\n');
-  const raw = outsideCode(sourceLines, /(\[(?:\\.|[^\]\\\n])*\]\()(<?https?:\/\/[^\s\n]+>?)[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\))\)/g,
+  const raw = outsideCode(sourceLines, /(\[(?:\\.|[^\]\\\n])*\]\()(<?(?:https?:\/\/|mailto:)[^\s\n]+>?)[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\))\)/g,
     ({0: all, 1: opening, 2: target, 3: double, 4: single, 5: parentheses, index}) => {
       if ((sourceLines.slice(0, index).match(/\\+$/)?.[0].length ?? 0) % 2) return all;
+      // Only a strict e-mail link loses an empty title; any other mailto target stays literal text as before.
+      if (target.replace(/^</, '').startsWith('mailto:') && !safeMailto(target.replace(/^<(.*)>$/, '$1'))) return all;
       let depth = 0;
       if (!target.startsWith('<')) for (let i = 0; i < target.length; i++) {
         if (target[i] === '\\') {i++; continue;}
@@ -57,11 +59,11 @@ export function markdownContent(source: string): {blocks: Block[]; loss: ReturnT
 // Markdown for cards that reads like text a person wrote. Escapes appear only where
 // the text would otherwise change meaning; the result must parse back to the same blocks.
 
-/** A link whose text is its own URL compares and serialises as a bare URL. */
+/** A web link whose text is its own URL compares and serialises as a bare URL; an e-mail link stays a link. */
 export function plainLinks(blocks: Block[]): Block[] {
   return blocks.map((block): Block => block.type === 'code' || block.type === 'rule' ? block
     : block.type === 'list' ? {...block, items: block.items.map(plainLinks)}
-    : {...block, content: inline(block.content.map(span => span.href && !span.marks.length && (span.text === span.href || safeUrl(span.text) === span.href) ? {text: span.text, marks: []} : span))});
+    : {...block, content: inline(block.content.map(span => span.href && !span.marks.length && safeUrl(span.href) && (span.text === span.href || safeUrl(span.text) === span.href) ? {text: span.text, marks: []} : span))});
 }
 export const sameContent = (a: Block[], b: Block[]) => canonicalJson(plainLinks(a)) === canonicalJson(plainLinks(b));
 

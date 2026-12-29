@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { Store } from '../../sync/store.ts';
-import { ALERT_CONFIG_FILE, ALERT_STATE_FILE, AlertService, maskWebhook, webhookRefusal, type AlertPayload } from '../server/alerts.ts';
+import { ALERT_CONFIG_FILE, ALERT_STATE_FILE, AlertService, HOLD_RECOVERY_MS, maskWebhook, webhookRefusal, type AlertPayload } from '../server/alerts.ts';
 import { setGlobalPause } from '../server/control.ts';
 import { createHandler, type UiOptions } from '../server/http.ts';
 import { seedFixture, TEST_JIRA_SITE, TEST_ORIGIN } from './seed.ts';
@@ -151,10 +151,10 @@ test('Check: pause, stale and holds once each; no repeat on the next tick or aft
   db.close();
   store('demo', s => s.hold('jira', '20002', 'status', 'Conflict'));
   clock.now += 60_000;
-  assert.equal(await alerts.tick(), 3);
+  assert.equal(await alerts.tick(), 2);
+  // The released hold is not "resolved" yet: it stays away for HOLD_RECOVERY_MS first. A record hold of a pair is named by its issue key.
   assert.deepEqual(take().map(p => `${p.event}:${p.trigger}:${p.flow}:${p.severity}:${p.summary}`).sort(), [
-    'alert:hold:demo:warning:Flow demo: 1 new hold: jira record 20002 status',
-    'recovery:hold:demo:info:Flow demo: 1 hold resolved',
+    'alert:hold:demo:warning:Flow demo: 1 new hold: DEMO-102 status',
     'recovery:pause:mobile-app:info:Flow mobile-app: writes resumed'
   ]);
   // The stale flow completes a cycle again.
@@ -162,6 +162,34 @@ test('Check: pause, stale and holds once each; no repeat on the next tick or aft
   clock.now += 180_000;
   // By now demo's last cycle is old too (5.5 min), as is the resumed mobile-app's: both become stale while ops recovers.
   assert.deepEqual((await alerts.tick(), take()).map(p => `${p.event}:${p.trigger}:${p.flow}`).sort(), ['alert:stale:demo', 'alert:stale:mobile-app', 'recovery:stale:ops']);
+  // Ten minutes after it was first seen missing, the released hold is reported as resolved, once.
+  clock.now += HOLD_RECOVERY_MS - 180_000;
+  await alerts.tick();
+  assert.deepEqual(take().filter(p => p.trigger === 'hold').map(p => `${p.event}:${p.flow}:${p.summary}`), ['recovery:demo:Flow demo: 1 hold resolved']);
+  clock.now += 60_000;
+  await alerts.tick();
+  assert.deepEqual(take().filter(p => p.trigger === 'hold'), []);
+});
+
+test('Check: a hold the engine clears and sets again is neither resolved nor new', async t => {
+  const {make, clock, store, take, seeded} = setup(t);
+  const alerts = make();
+  alerts.save({webhookUrl: HOOK, enabled: true});
+  clock.now = T0 + 30_000;
+  await alerts.tick();
+  take();
+  for (let round = 0; round < 5; round++) {
+    store('demo', s => s.clearHold('trello', 'bbbbbbbbbbbbbbbbbbbbbbb9', 'create'));
+    clock.now += 60_000;
+    await alerts.tick();
+    store('demo', s => s.hold('trello', 'bbbbbbbbbbbbbbbbbbbbbbb9', 'create', 'Copy rule: a second card with the same title'));
+    clock.now += 60_000;
+    await alerts.tick();
+    clock.now += 20 * 60_000;
+    await alerts.tick();
+  }
+  assert.deepEqual(take().filter(p => p.trigger === 'hold'), [], 'No recovery and no new hold for a hold that only blinks');
+  assert.ok(!readFileSync(join(seeded.stateDir, ALERT_STATE_FILE), 'utf8').includes('missingSince'), 'A hold that is back carries no pending recovery');
 });
 
 test('Check: the global pause alerts once without a flow; a failed delivery is retried; a switched-off trigger drops its keys', async t => {
@@ -213,7 +241,7 @@ test('Check: a burst of 5 HTTP 429 or 5 server errors within 10 minutes, across 
   const [burst] = take();
   assert.deepEqual({...burst, at: undefined}, {event: 'alert', severity: 'warning', flow: 'demo', trigger: 'rateLimit', at: undefined,
     summary: 'Flow demo: 5 HTTP 429 and 0 server errors or timeouts in the last 10 minutes', url: `${TEST_ORIGIN}/flows/demo`,
-    text: '[JT Sync] Warning: Flow demo: 5 HTTP 429 and 0 server errors or timeouts in the last 10 minutes'});
+    text: `[JT Sync] Warning: Flow demo: 5 HTTP 429 and 0 server errors or timeouts in the last 10 minutes ${TEST_ORIGIN}/flows/demo`});
   clock.now += 60_000;
   assert.equal(await alerts.tick(), 0, 'Still 5 within the window: reported once');
   clock.now += 60_000;

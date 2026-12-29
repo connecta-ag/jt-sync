@@ -1,6 +1,6 @@
 // The JSON shapes of /api/v1; shared by the server and the web app (type imports only).
-import type { CustomDirection, CustomFieldMapping, CustomFieldType, FooterField, JiraFieldSchema, UserMapEntry } from '../../sync/config.ts';
-export type { CustomDirection, CustomFieldMapping, CustomFieldType, FooterField, JiraFieldSchema, UserMapEntry };
+import type { CustomDirection, CustomFieldMapping, CustomFieldType, FooterField, JiraFieldSchema, OwnerField, UserMapEntry } from '../../sync/config.ts';
+export type { CustomDirection, CustomFieldMapping, CustomFieldType, FooterField, JiraFieldSchema, OwnerField, UserMapEntry };
 export type ServiceState = 'active' | 'inactive' | 'failed' | 'unknown';
 export type Health = 'active' | 'paused' | 'stale' | 'stopped' | 'error' | 'never_started';
 export type PairState = 'active' | 'suspended' | 'held';
@@ -9,6 +9,8 @@ export type ProviderName = 'jira' | 'trello';
 export interface ApiError { error: { code: string; message: string; details?: unknown } }
 
 export interface HealthResponse { ok: true; commit: string; builtAt?: string | null; uptimeSeconds?: number; flowCount?: number; now?: string }
+/** Signed-in operator (from Basic Auth or reverse-proxy header); signOutUrl only when a sign-in gate sits in front. */
+export interface MeResponse { operator: string | null; signOutUrl: string | null }
 
 export interface InstanceResponse {
   jiraSite: string | null;
@@ -44,6 +46,11 @@ export interface FlowSummary {
   jiraUrl: string; trelloUrl: string; dryRun: boolean; pollIntervalMs: number;
   serviceUnit: string; serviceState: ServiceState; enabled: boolean | null;
   health: Health; staleAfterMs: number;
+  /**
+   * A stopped draft of the onboarding wizard: registered in the host registry, never completed a cycle nor stored a
+   * pair, unit neither active nor enabled. Its page offers Continue setup (/flows/new?draft=FLOW) instead of Start flow.
+   */
+  draft: boolean;
   /** Set only for health "error" caused by the configuration or the state file; redacted. */
   error: string | null;
   pause: { scope: string; reason: string | null }[];
@@ -82,6 +89,8 @@ export interface ConfigView {
   due: { timeZone: string; time: string };
   customFields: { trelloFieldId: string; jiraFieldId: string; trelloType: string; direction: string; jiraClearable: boolean; optionCount: number; checkboxMap: boolean }[];
   footerFields: { trelloFieldId: string; label: string | null }[];
+  /** The Task owner field: its board field, the mapped options and the people they name (display names). */
+  owner: { trelloFieldId: string; options: number; people: string[] } | null;
   conflictRule: string | null;
   adoption: { archived: string | null; manualPairs: number } | null;
   pairTitleFilter: boolean; pairTitleExclude: boolean;
@@ -90,6 +99,13 @@ export interface ConfigView {
 export interface FlowDetail {
   summary: FlowSummary;
   writeLimit: { perCycle: number; cappedCyclesInARow: number };
+  /** Pairs waiting for adoption (adoption suspension or adoption hold on the card): Complete adoption finishes them. */
+  adoptionWaiting: number;
+  /**
+   * Complete adoption would be accepted now (the server's own checks): an adopted flow with an adoption plan,
+   * not under the global pause or a flow pause other than the flow breaker's.
+   */
+  completeAdoption: boolean;
   heldFields: HeldField[];
   recordHolds: RecordHold[];
   suspendedPairs: SuspendedPair[];
@@ -120,7 +136,7 @@ export interface PauseResponse { flow: string; pause: PauseRow[] }
 export interface PauseAllResult { flow: string; ok: boolean; skipped: boolean; message: string }
 export interface PauseAllResponse { ok: boolean; paused: boolean; reason: string | null; results: PauseAllResult[] }
 
-export type JobAction = 'start' | 'stop' | 'reactivate' | 'update-config' | 'prepare-dry-run' | 'activate-flow' | 'cancel-draft' | 'remove-flow'
+export type JobAction = 'start' | 'stop' | 'reactivate' | 'update-config' | 'prepare-dry-run' | 'activate-flow' | 'cancel-draft' | 'remove-flow' | 'complete-adoption'
   | 'set-credentials' | 'use-shared-credentials';
 export type JobStatus = 'running' | 'succeeded' | 'failed';
 export interface Job {
@@ -146,6 +162,11 @@ export interface EditableFlowConfig {
   due: { timeZone: string; time: string };
   customFields: CustomFieldMapping[];
   footerFields: FooterField[];
+  /**
+   * The Task owner field (absent: none). Options without a person are not listed; a field with no mapped option is
+   * not written to the configuration.
+   */
+  owner?: OwnerField;
   /** null: the engine default (trello-leads, suspended). Manual pairs are adopt-apply evidence and stay as installed. */
   adoption: { rule: AdoptionRule | null; archived: ArchivedHandling | null };
 }
@@ -197,8 +218,9 @@ export interface FieldDiscovery {
 // ---- VS4 onboarding -----------------------------------------------------------------------------
 /** "shared" (the host's shared credential directory) or an existing flow whose credential files are complete. */
 export interface CredentialSource { id: string; label: string }
-export interface OnboardingBoard { id: string; shortLink: string; name: string; url: string; alreadySyncedBy: string | null }
-export interface OnboardingProject { id: string; key: string; name: string; issueTypes: { id: string; name: string }[]; alreadySyncedBy: string | null }
+/** draft: alreadySyncedBy names a never-started draft of the wizard, which can be continued instead. */
+export interface OnboardingBoard { id: string; shortLink: string; name: string; url: string; alreadySyncedBy: string | null; draft: boolean }
+export interface OnboardingProject { id: string; key: string; name: string; issueTypes: { id: string; name: string }[]; alreadySyncedBy: string | null; draft: boolean }
 export interface OnboardingSources {
   readAt: string; credentialSource: string | null; credentialSources: CredentialSource[];
   boards: OnboardingBoard[]; projects: OnboardingProject[];
@@ -215,6 +237,14 @@ export interface ProposeResponse {
   warnings: string[];
 }
 export interface PrepareRequest extends OnboardingIdentity { config: EditableFlowConfig }
+/**
+ * GET /onboarding/draft/:flow: a stopped, never-started draft as the wizard continues it. config is the installed
+ * mapping (null when the installed file cannot be read: the wizard then starts from a fresh proposal).
+ */
+export interface DraftResponse {
+  identity: OnboardingIdentity; config: EditableFlowConfig | null; manualPairs: ManualPair[];
+  approvedAt: string; approvedBy: string; hasPlan: boolean;
+}
 export interface ManualPair { cardId: string; issueKey: string }
 export interface ActivateRequest {
   flow: string; planSha256: string; priorSyncOffConfirmed?: boolean;

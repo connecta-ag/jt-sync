@@ -15,6 +15,11 @@ export const ALERT_CONFIG_FILE = 'ui-alerts.json';
 export const ALERT_STATE_FILE = 'ui-alerts-state.json';
 export const ALERT_INTERVAL_MS = 60_000;
 export const BURST_WINDOW_MS = 10 * 60_000;
+/**
+ * A hold counts as resolved only after it has been gone this long. The engine re-evaluates a hold by clearing and
+ * setting it again, so a hold can be missing for one check and back on the next; that is no recovery and no new hold.
+ */
+export const HOLD_RECOVERY_MS = 10 * 60_000;
 export const BURST_THRESHOLD = 5;
 const DELIVERY_TIMEOUT_MS = 10_000;
 const DEV_PUBLIC_URL = 'http://localhost:8787';
@@ -65,7 +70,7 @@ function readJson(file: string): unknown {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-interface ActiveKey { trigger: Trigger; flow: string | null; since: string }
+interface ActiveKey { trigger: Trigger; flow: string | null; since: string; /** Holds: when the hold was first seen missing. */ missingSince?: string }
 interface Condition { key: string; trigger: Trigger; flow: string | null; summary: string; text?: string }
 /** Per flow: the last counters (UTC day), the increments of the last 10 minutes and when sampling began. */
 interface Samples { day: string; rateLimited: number; errors: number; at: number; since: number; events: {at: number; rateLimited: number; errors: number}[] }
@@ -164,7 +169,9 @@ export class AlertService {
     const clean = redactText(summary.replace(/[\u0000-\u001f\u007f]+/g, ' ')).slice(0, 1000);
     const prefix = event === 'recovery' ? 'Recovered' : event === 'test' ? 'Test' : severity === 'critical' ? 'Critical' : 'Warning';
     const path = flow ? `/flows/${flow}` : '/';
-    return {event, severity, flow, trigger, summary: clean, url: base ? `${base}${path}` : path, at: new Date(this.now()).toISOString(), text: `[JT Sync] ${prefix}: ${clean}`};
+    const url = base ? `${base}${path}` : path;
+    // Chat tools show only the text: a flow's alert carries its URL when a public base URL is known.
+    return {event, severity, flow, trigger, summary: clean, url, at: new Date(this.now()).toISOString(), text: `[JT Sync] ${prefix}: ${clean}${flow && event !== 'test' && base ? ` ${url}` : ''}`};
   }
 
   /** One POST, JSON, 10 s, no redirects; Jira and Trello hosts refused again. Logs the host name and the outcome. */
@@ -261,12 +268,20 @@ export class AlertService {
     const {conditions, uncovered, uncoveredHolds} = this.conditions(flows, now);
     const active = this.loadState();
     let changed = false, sent = 0;
+    // A hold that is back was never resolved.
+    for (const [key, entry] of Object.entries(active)) if (entry.missingSince && conditions.has(key)) { delete entry.missingSince; changed = true; }
     // Keys of a switched-off trigger are dropped without a recovery, so switching it on again reports afresh.
     for (const [key, entry] of Object.entries(active)) if (!config.triggers[entry.trigger]) { delete active[key]; changed = true; }
     const fresh = [...conditions.values()].filter(c => config.triggers[c.trigger] && !active[c.key]);
     // A burst key restored after a restart clears only once 10 minutes of samples exist; transient read errors never clear keys.
-    const cleared = Object.entries(active).filter(([key, entry]) => !conditions.has(key) && !uncovered.has(key)
+    const missing = Object.entries(active).filter(([key, entry]) => !conditions.has(key) && !uncovered.has(key)
       && !(entry.trigger === 'hold' && entry.flow !== null && uncoveredHolds.has(entry.flow)));
+    // Holds wait HOLD_RECOVERY_MS before they count as resolved; everything else recovers at once.
+    const cleared = missing.filter(([, entry]) => {
+      if (entry.trigger !== 'hold') return true;
+      if (!entry.missingSince) { entry.missingSince = new Date(now).toISOString(); changed = true; return false; }
+      return now - Date.parse(entry.missingSince) >= HOLD_RECOVERY_MS;
+    });
     const send = async (payload: AlertPayload, keys: string[], apply: (key: string) => void) => {
       if ((await this.deliver(config.webhookUrl, payload)).ok) { keys.forEach(apply); changed = true; sent++; }
     };

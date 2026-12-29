@@ -6,19 +6,20 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { intakeDefault, intakeLimit, intakeWorstCase, type ApprovedFlow, type SyncConfig } from '../../sync/config.ts';
+import { intakeDefault, intakeLimit, intakeWorstCase, type ApprovedFlow, type ApprovedFlowRegistryEntry, type SyncConfig } from '../../sync/config.ts';
 import { redactText } from '../../sync/redact.ts';
 import type { AdoptionPlan } from '../../sync/adopt.ts';
 import type {
-  ActivateRequest, CredentialSource, DryRunPairLine, DryRunSummary, EditableFlowConfig, ManualCandidate, OnboardingIdentity, OnboardingSources,
+  ActivateRequest, CredentialSource, DraftResponse, DryRunPairLine, DryRunSummary, EditableFlowConfig, ManualCandidate, ManualPair, OnboardingIdentity, OnboardingSources,
   ProposeResponse, StatusDiscovery
 } from './api-types.ts';
-import { canonical, DEFAULT_DUE, pick, pickObj, validate, type Installed } from './config-edit.ts';
+import { canonical, DEFAULT_DUE, editableOf, ownerOf, pick, pickObj, validate, type Installed } from './config-edit.ts';
 import { Conflict } from './control.ts';
 import { credentialReader, discoverFields, discoverStatuses, discoverUsers, type ReaderFactory } from './discovery.ts';
-import { approvedOf, BadRequest, discoverFlows, instanceSite, resolveInstance, validFlowName, type Discovered, type FlowSource } from './flows.ts';
+import { mappingWarnings, ownerNotice, proposeOwner } from './mapping-rules.ts';
+import { approvedOf, BadRequest, discoverFlows, instanceSite, isRegisteredDraft, resolveInstance, validFlowName, type Discovered, type FlowSource } from './flows.ts';
 
-import { CREDENTIAL_FILES } from './fingerprint.ts';
+import { CREDENTIAL_FILES, fingerprintFile } from './fingerprint.ts';
 export { CREDENTIAL_FILES };
 /** The engine's state directory in systemd mode; supervisor mode and development use FlowSource.stateDir. */
 export const HOST_STATE_DIR = '/var/lib/jt-sync-engine';
@@ -85,6 +86,40 @@ export function isOnboardingDraft(source: FlowSource, flow: string, flows = disc
   return isDraft(source, flow, flows) && existsSync(join(source.stateDir ?? HOST_STATE_DIR, 'adoption', flow));
 }
 
+/**
+ * A draft the wizard may continue or discard: registered in the host registry and its state, if any, never completed
+ * a cycle nor stored a pair. The unit (stopped and disabled) is checked by the routes; the host action checks all again.
+ */
+export function unusedDraft(found: Discovered): boolean {
+  if (!isRegisteredDraft(found)) return false;
+  try { return !stateUse(found).started; } catch { return false; }
+}
+
+/** What the wizard needs to continue a draft: its identity, the installed mappings and the adoption choices. */
+export function draftResume(source: FlowSource, found: Discovered & { approved: ApprovedFlowRegistryEntry }): DraftResponse {
+  const entry = found.approved, c = found.config;
+  // The account the draft's credentials came from: the first source with the same fingerprints, else shared.
+  const own = join(source.etcDir, 'flows', found.flow), sources = credentialSources(source).filter(s => s.id !== found.flow);
+  const same = (dir: string) => (['jira', 'trello'] as const).every(p => { const f = fingerprintFile(own, p); return !!f && f === fingerprintFile(dir, p); });
+  const credentialSource = (sources.find(s => same(s.dir)) ?? sources.find(s => s.id === SHARED_SOURCE) ?? sources[0])?.id ?? SHARED_SOURCE;
+  const identity: OnboardingIdentity = {
+    flowName: found.flow, label: entry.label, credentialSource,
+    boardId: c?.trello.boardId ?? entry.boardId, boardShortLink: c?.trello.boardShortLink ?? entry.boardShortLink,
+    projectId: c?.jira.projectId ?? entry.projectId, projectKey: c?.jira.projectKey ?? entry.projectKey,
+    issueTypeId: c?.jira.issueType.id ?? entry.issueType?.id ?? '', issueTypeName: c?.jira.issueType.name ?? entry.issueType?.name ?? ''
+  };
+  let config: EditableFlowConfig | null = null, manualPairs: ManualPair[] = [];
+  if (c) {
+    try {
+      const raw = JSON.parse(readFileSync(join(source.etcDir, 'flows', found.flow, 'config.json'), 'utf8')) as SyncConfig;
+      config = editableOf(raw, resolveInstance(source).defaultTimeZone);
+      manualPairs = (raw.adoption?.manualPairs ?? []).map(({ cardId, issueKey }) => ({ cardId, issueKey }));
+    } catch { config = null; }
+  }
+  return { identity, config, manualPairs, approvedAt: entry.approvedAt, approvedBy: entry.approvedBy,
+    hasPlan: !!found.stateFile && existsSync(join(adoptionDir(found), 'adoption-plan.json')) };
+}
+
 /** Checks step 1; the flow name may be new or a draft of the web UI (prepared again). */
 export function checkIdentity(source: FlowSource, input: Record<string, unknown>): { identity: OnboardingIdentity; flows: Discovered[]; dir: string } {
   const flows = discoverFlows(source);
@@ -128,6 +163,7 @@ export async function onboardingSources(source: FlowSource & { discovery?: Reade
   const jiraSite = siteOf(source);
   const approved = approvedOf(source);
   const used = syncedBy(source, flows, approved);
+  const drafts = new Set(flows.filter(unusedDraft).map(found => found.flow));
   const reader = sourceReader(chosen.dir, jiraSite, source.discovery);
   const projects: JiraProjectPage['values'] = [];
   const [boards] = await Promise.all([
@@ -141,11 +177,12 @@ export async function onboardingSources(source: FlowSource & { discovery?: Reade
       }
     })()
   ]);
+  const synced = (flow: string | null) => ({ alreadySyncedBy: flow, draft: !!flow && drafts.has(flow) });
   return {
     readAt: new Date().toISOString(), credentialSource: chosen.id, credentialSources,
-    boards: boards.filter(b => !b.closed && hex24.test(b.id)).map(b => ({ id: b.id, shortLink: b.shortLink, name: b.name, url: `https://trello.com/b/${b.shortLink}`, alreadySyncedBy: used.board(b.id, b.shortLink) }))
+    boards: boards.filter(b => !b.closed && hex24.test(b.id)).map(b => ({ id: b.id, shortLink: b.shortLink, name: b.name, url: `https://trello.com/b/${b.shortLink}`, ...synced(used.board(b.id, b.shortLink)) }))
       .sort((a, b) => a.name.localeCompare(b.name)),
-    projects: projects.map(p => ({ id: p.id, key: p.key, name: p.name, alreadySyncedBy: used.project(p.id, p.key),
+    projects: projects.map(p => ({ id: p.id, key: p.key, name: p.name, ...synced(used.project(p.id, p.key)),
       issueTypes: (p.issueTypes ?? []).filter(type => !type.subtask).map(({ id, name }) => ({ id, name })) })).sort((a, b) => a.key.localeCompare(b.key))
   };
 }
@@ -162,10 +199,15 @@ export const STATUS_GROUPS = [
 ] as const;
 const norm = (name: string) => name.toLowerCase().replace(/[^a-z0-9+]+/g, ' ').trim();
 
-/** Lists and statuses mapped by English defaults plus statusCategory fallback; unmatched items come back as warnings. */
+/**
+ * Lists and statuses mapped by English defaults plus statusCategory fallback. The Done status: the status named Done
+ * (or Completed/Closed), else the statuses of the "done" category; none chosen when neither exists. What stays unmapped
+ * comes back as warnings, worded as the wizard shows them while the draft changes (mapping-rules.ts).
+ */
 export function proposeStatus(found: StatusDiscovery): { trello: EditableFlowConfig['trello']; status: EditableFlowConfig['status']; warnings: string[] } {
-  const open = found.lists.filter(l => !l.closed), warnings: string[] = [];
+  const open = found.lists.filter(l => !l.closed);
   const byName = (names: readonly string[]) => names.flatMap(name => found.statuses.filter(s => norm(s.name) === name).map(s => s.id));
+  const doneCategory = found.statuses.filter(s => s.category === 'done').map(s => s.id);
   // Pass 1: exact normalized name matches.
   const matched = open.map(list => {
     const group = STATUS_GROUPS.find(g => (g.lists as readonly string[]).includes(norm(list.name)));
@@ -182,22 +224,14 @@ export function proposeStatus(found: StatusDiscovery): { trello: EditableFlowCon
       for (const id of fallback) claimed.add(id);
     }
   }
-  const lists = matched.flatMap(({ list, ids }) => {
-    if (!ids.length) { warnings.push(`Trello list “${list.name}” has no Jira status: its cards are not synced until you map it`); return []; }
-    return [{ listId: list.id, name: list.name, statusIds: ids, defaultStatusId: ids[0]! }];
-  });
+  const lists = matched.flatMap(({ list, ids }) => ids.length ? [{ listId: list.id, name: list.name, statusIds: ids, defaultStatusId: ids[0]! }] : []);
   const mapped = new Set(lists.flatMap(l => l.statusIds));
-  for (const status of found.statuses) if (!mapped.has(status.id)) warnings.push(`Jira status “${status.name}” has no Trello list: issues in it are not synced until you map it`);
-  const doneNamed = byName(['done', 'completed', 'closed']).find(id => mapped.has(id));
-  const doneCategory = found.statuses.find(s => s.category === 'done' && mapped.has(s.id))?.id;
-  const done = doneNamed ?? doneCategory ?? lists[0]?.statusIds[0] ?? '';
-  if (!doneNamed && !doneCategory) warnings.push('No Trello list maps to the Jira status Done: choose the Done status on the Lists tab');
+  const first = (ids: string[]) => ids.find(id => mapped.has(id)) ?? ids[0];
+  const done = first(byName(['done', 'completed', 'closed'])) ?? first(doneCategory) ?? '';
   const backlog = open.find(l => norm(l.name) === 'backlog' && lists.some(m => m.listId === l.id));
-  return {
-    trello: { lists: found.lists.map(({ id, name, closed }) => ({ id, name, closed })), listsResolvedAt: found.readAt, defaultListId: backlog?.id ?? lists[0]?.listId ?? open[0]?.id ?? '' },
-    status: { resolvedAt: found.readAt, doneStatusId: done, statusNames: Object.fromEntries(found.statuses.map(s => [s.id, s.name])), lists },
-    warnings
-  };
+  const trello = { lists: found.lists.map(({ id, name, closed }) => ({ id, name, closed })), listsResolvedAt: found.readAt, defaultListId: backlog?.id ?? lists[0]?.listId ?? open[0]?.id ?? '' };
+  const status = { resolvedAt: found.readAt, doneStatusId: done, statusNames: Object.fromEntries(found.statuses.map(s => [s.id, s.name])), lists };
+  return { trello, status, warnings: mappingWarnings({ trello, status }) };
 }
 
 /** A skeleton configuration with only the identity: enough for the VS3 discovery reads. */
@@ -221,6 +255,13 @@ export async function propose(source: FlowSource & { discovery?: ReaderFactory }
     trello, status, users, labels: { map: [], createMissingBoardLabels: false }, due: { timeZone: instance.defaultTimeZone, time: DEFAULT_DUE.time },
     customFields: [], footerFields: [], adoption: { ...FLOW_DEFAULTS.adoption }
   };
+  // The board's "Task owner" dropdown leads the Jira assignee; options are matched to confirmed people by name.
+  const owner = proposeOwner(fieldDiscovery.trello, users);
+  if (owner) {
+    draft.owner = owner;
+    const notice = ownerNotice(owner, fieldDiscovery.trello);
+    if (notice) warnings.push(notice);
+  }
   if (userDiscovery.noMatch.trello.length) warnings.push(`Board members without a unique Jira match (not synced): ${userDiscovery.noMatch.trello.join(', ')}`);
   if (fieldDiscovery.proposals.length) warnings.push(`${fieldDiscovery.proposals.length} custom field ${fieldDiscovery.proposals.length === 1 ? 'match' : 'matches'} found: add them on the Custom & footer fields tab if this board needs them`);
   const worst = intakeWorstCase({ ...draft, users } as never);
@@ -270,6 +311,7 @@ export function candidateConfig(source: FlowSource, identity: OnboardingIdentity
     ...(config.intakePerCycle !== intakeDefault ? { intakePerCycle: config.intakePerCycle } : {}),
     users: pick(config.users, ['trelloMemberId', 'jiraAccountId', 'displayName', 'confirmed']),
     labels, due, customFields, footerFields: pick(config.footerFields, ['trelloFieldId', 'label']),
+    ...(ownerOf(config.owner) ? { owner: ownerOf(config.owner) } : {}),
     ...(Object.keys(adoption).length ? { adoption } : {})
   };
 }

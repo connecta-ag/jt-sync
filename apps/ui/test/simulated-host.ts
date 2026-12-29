@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { CREDENTIAL_FILES, fingerprintFile, flowCredentialDir, sharedCredentialDir } from '../server/fingerprint.ts';
-import { discoverFlows, type FlowSource } from '../server/flows.ts';
+import { ADOPTION_SUSPENSION, discoverFlows, type FlowSource } from '../server/flows.ts';
 import type { ActionTransport } from '../server/jobs.ts';
 import { Store } from '../../sync/store.ts';
 import { FAKE_CREDENTIALS, FAKE_CREDENTIALS_ALT, fakeEnv, writeFakeAdoption } from './fake-providers.ts';
@@ -50,6 +50,8 @@ export function simulatedActions(source: FlowSource & {stateDir: string}, stepMs
         'installing the stopped configuration', 'adoption plan: GET requests only', 'adoption dry run: GET requests only, no state file'],
       'activate-flow': ['adoption plan verified', 'applying the verified plan', 'Footers written', `starting flow ${request.flow}`, 'first cycle complete'],
       'cancel-draft': [`flow ${request.flow} stopped and disabled`, `removed flows/${request.flow} (configuration and credentials)`, 'adoption files deleted', 'registry entry removed'],
+      'complete-adoption': ['adoption plan verified', 'flow runs: stopping it for the adoption', 'stopped', 'lifting the flow breaker pause',
+        'applying the plan with the flow\'s configured adoption options', 'Footers written', `starting flow ${request.flow} again`, 'first cycle complete'],
       'remove-flow': [`flow ${request.flow} stopped and disabled`, `removed flows/${request.flow} (configuration and credentials)`, 'registry entry removed; state file and backups kept'],
       'set-credentials': [`${request.provider} credentials written`, 'strict check passed'],
       'use-shared-credentials': [`shared ${request.providers?.join(' and ')} credentials checked`]}[request.action];
@@ -65,6 +67,8 @@ export function simulatedActions(source: FlowSource & {stateDir: string}, stepMs
       writeFileSync(registryFile, JSON.stringify(r, null, 2));
       mkdirSync(flowDir, {recursive: true});
       writeFileSync(join(flowDir, 'config.json'), JSON.stringify(c, null, 2) + '\n');
+      const from = request.credentialSource === 'shared' || !request.credentialSource ? sharedCredentialDir(source.etcDir) : flowCredentialDir(source.etcDir, request.credentialSource);
+      for (const file of Object.values(CREDENTIAL_FILES)) if (existsSync(join(from, file))) writeFileSync(join(flowDir, file), readFileSync(join(from, file)), {mode: 0o600});
       rmSync(adoption, {recursive: true, force: true});
       const sha = writeFakeAdoption(adoption, {board: {id: c.trello.boardId, name: request.label!, shortLink: c.trello.boardShortLink}, project: {id: c.jira.projectId, key: c.jira.projectKey, name: request.label!}, jiraSite: c.jira.site});
       log(`planSha256 ${sha}`);
@@ -73,6 +77,10 @@ export function simulatedActions(source: FlowSource & {stateDir: string}, stepMs
       const sha = createHash('sha256').update(readFileSync(join(adoption, 'adoption-plan.json'))).digest('hex');
       if (sha !== request.planSha256) return out({type: 'done', ok: false, exitCode: 2, message: 'refused: the adoption plan changed since the dry run you reviewed (simulated)'});
       if (request.configJson) writeFileSync(join(flowDir, 'config.json'), JSON.stringify(JSON.parse(request.configJson), null, 2) + '\n');
+      const plan = JSON.parse(readFileSync(join(adoption, 'adoption-plan.json'), 'utf8')) as {counts: {mutualPairs: number; repairablePairs: number; archivedPairs: number}; pairs: {fields: {note?: string}[]}[]};
+      const counts = plan.counts, held = plan.pairs.filter(p => p.fields.some(f => f.note?.includes('would be held'))).length;
+      const adopt = Math.max(0, counts.mutualPairs + counts.repairablePairs - counts.archivedPairs - held);
+      log(`Pairs: ${adopt} adopted, 0 already adopted, ${counts.archivedPairs} stored suspended (archived card), 0 deferred to the next run, 0 skipped, 0 held.`);
       const store = new Store(join(source.stateDir, `${request.flow}.sqlite`));
       const now = new Date();
       store.setCursor(request.flow, 'enabledAt', now.toISOString());
@@ -96,6 +104,21 @@ export function simulatedActions(source: FlowSource & {stateDir: string}, stepMs
     if (request.action === 'cancel-draft') { rmSync(flowDir, {recursive: true, force: true}); rmSync(adoption, {recursive: true, force: true}); unregister(); }
     if (request.action === 'remove-flow') { rmSync(flowDir, {recursive: true, force: true}); unregister(); }
     if (request.action === 'update-config') writeFileSync(join(source.etcDir, 'flows', request.flow, 'config.json'), JSON.stringify(JSON.parse(request.configJson!), null, 2) + '\n');
+    if (request.action === 'complete-adoption') {
+      const file = discoverFlows(source).find(flow => flow.flow === request.flow)?.stateFile;
+      if (file) {
+        const db = new DatabaseSync(file);
+        try {
+          const waiting = new Set([...(db.prepare('SELECT p.card_id AS id FROM suspended_pairs s JOIN pairs p ON p.id=s.pair_id WHERE s.reason=?').all(ADOPTION_SUSPENSION) as {id: string}[]),
+            ...(db.prepare("SELECT record_id AS id FROM held_fields WHERE provider='trello' AND field='adoption'").all() as {id: string}[])].map(row => row.id)).size;
+          const done = Number((db.prepare("SELECT count(*) AS n FROM pair_evidence WHERE established='adopted'").get() as {n: number} | undefined)?.n ?? 0) - waiting;
+          db.prepare('DELETE FROM suspended_pairs WHERE reason=?').run(ADOPTION_SUSPENSION);
+          db.prepare("DELETE FROM held_fields WHERE provider='trello' AND field='adoption'").run();
+          db.prepare("UPDATE flow_state SET paused=0, reason=NULL WHERE flow=? AND reason LIKE 'Flow breaker: %'").run(request.flow);
+          log(`Pairs: ${waiting} adopted, ${Math.max(0, done)} already adopted, 0 stored suspended (archived card), 0 deferred to the next run, 0 skipped, 0 held.`);
+        } finally { db.close(); }
+      }
+    }
     if (request.action === 'reactivate') {
       const file = discoverFlows(source).find(flow => flow.flow === request.flow)?.stateFile;
       if (file) {

@@ -13,11 +13,11 @@ import { fileURLToPath } from 'node:url';
 import type { SyncConfig } from '../../sync/config.ts';
 import { Store } from '../../sync/store.ts';
 import type { Job } from '../server/api-types.ts';
-import { findFlow } from '../server/flows.ts';
+import { ADOPTION_SUSPENSION, findFlow } from '../server/flows.ts';
 import { JobStore, type ActionRequest } from '../server/jobs.ts';
 import { dryRunSummary } from '../server/onboarding.ts';
 import { Supervisor, type SupervisorOptions } from '../server/supervisor.ts';
-import { fakeEnv, FAKE_CREDENTIALS, FAKE_CREDENTIALS_ALT, LOCALIZED_BOARD, LOCALIZED_PROJECT, NEW_BOARD, NEW_PROJECT } from './fake-providers.ts';
+import { fakeEnv, FAKE_CREDENTIALS, FAKE_CREDENTIALS_ALT, LOCALIZED_BOARD, LOCALIZED_PROJECT, NEW_BOARD, NEW_PROJECT, writeFakeAdoption } from './fake-providers.ts';
 import { SEED_FLOWS } from './seed.ts';
 
 const ENGINE = ['--import', import.meta.resolve('tsx'), fileURLToPath(new URL('./fake-engine.ts', import.meta.url))];
@@ -324,6 +324,60 @@ test('prepare-dry-run → activate-flow (adoption): registry entry with jiraSite
   assert.deepEqual(await env.unit('acme'), {state: 'active', enabled: true});
   // A flow that runs is never prepared again.
   assert.equal((await env.run({action: 'prepare-dry-run', flow: 'acme', configJson: JSON.stringify(c), label: 'x', credentialSource: 'shared'})).exitCode, 2);
+});
+
+test('complete-adoption: refusals (no plan, never adopted, global/operator pause); stops running flow, lifts flow breaker, applies, restarts', async t => {
+  const env = setup(t);
+  const c = env.install(0);
+  // No plan yet.
+  let job = await env.run({action: 'complete-adoption', flow: c.flow});
+  assert.equal(job.exitCode, 2);
+  assert.match(job.error!, /no adoption plan/);
+  // Plan present, but no adopted or waiting pair in state.
+  writeFakeAdoption(join(env.stateDir, 'adoption', c.flow), {board: {id: c.trello.boardId, name: 'Demo', shortLink: c.trello.boardShortLink}, project: {id: c.jira.projectId, key: c.jira.projectKey, name: 'Demo'}, jiraSite: c.jira.site});
+  job = await env.run({action: 'complete-adoption', flow: c.flow});
+  assert.equal(job.exitCode, 2);
+  assert.match(job.error!, /was never adopted/);
+  // Seed an adopted waiting pair + pauses.
+  const seedState = (fn: (s: Store) => void) => { const s = new Store(join(env.stateDir, `${c.flow}.sqlite`)); try { fn(s); } finally { s.close(); } };
+  seedState(s => {
+    s.acquireLock();
+    s.importPair(c.flow, 'eeeeeeeeeeeeeeeeeeeeeee1', '29001', 'DEMO-1', 'https://trello.com/c/Card0001', ADOPTION_SUSPENSION);
+    s.pause('*', 'Incident');
+  });
+  job = await env.run({action: 'complete-adoption', flow: c.flow});
+  assert.equal(job.exitCode, 2);
+  assert.match(job.error!, /global pause/);
+  seedState(s => { s.resume('*'); s.pause(c.flow, 'Operator pause'); });
+  job = await env.run({action: 'complete-adoption', flow: c.flow});
+  assert.equal(job.exitCode, 2);
+  assert.match(job.error!, /only a flow breaker pause/);
+  // Start the flow, then set a Flow breaker pause: complete-adoption stops it, lifts the breaker, runs adopt-apply, and restarts it.
+  assert.equal((await env.run({action: 'start', flow: c.flow})).status, 'succeeded');
+  seedState(s => s.pause(c.flow, 'Flow breaker: the limit of 40 writes per cycle was reached in 5 consecutive cycles'));
+  job = await env.run({action: 'complete-adoption', flow: c.flow});
+  assert.equal(job.status, 'succeeded', job.logs.join('\n'));
+  assert.match(job.logs.join('\n'), /lifting the flow breaker pause/);
+  assert.match(job.logs.join('\n'), /Applied: 4 pairs adopted/);
+  assert.match(job.logs.at(-1)!, /running again, first cycle complete/);
+  assert.deepEqual(await env.unit(c.flow), {state: 'active', enabled: true});
+  assert.deepEqual(JSON.parse(readFileSync(join(env.etcDir, 'enabled-flows.json'), 'utf8')), [c.flow]);
+  seedState(s => assert.deepEqual((s.pauseState() as {paused: number}[]).filter(r => r.paused === 1), []));
+  // An unexpected I/O exception while saving adoption output still restarts a previously running flow and keeps it enabled.
+  const write = fs.writeFileSync;
+  const fault = t.mock.method(fs, 'writeFileSync', (file: PathLike, data: string | NodeJS.ArrayBufferView, options?: fs.WriteFileOptions) => {
+    if (String(file).includes('/apply-')) throw new Error('simulated adoption output write failure');
+    write(file, data, options);
+  });
+  syncBuiltinESMExports();
+  const failed = await env.run({action: 'complete-adoption', flow: c.flow}).finally(() => {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  });
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error!, /simulated adoption output write failure.*running again, first cycle complete/);
+  assert.deepEqual(await env.unit(c.flow), {state: 'active', enabled: true});
+  assert.deepEqual(JSON.parse(readFileSync(join(env.etcDir, 'enabled-flows.json'), 'utf8')), [c.flow]);
 });
 
 test('prepare-dry-run → activate-flow (greenfield): no pairs, no confirmation needed, apply skipped', async t => {

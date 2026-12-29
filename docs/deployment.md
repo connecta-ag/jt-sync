@@ -56,7 +56,7 @@ Proxy requirements: terminate HTTPS, pass `Host` unchanged, set `X-Forwarded-Pro
 ## Choosing the authentication mode
 
 - **Built-in Basic Auth (default):** one admin account (`JT_SYNC_ADMIN_USER`, default `admin`) with `JT_SYNC_ADMIN_PASSWORD_HASH` (preferred; see [generating a password hash](configuration.md#generating-a-password-hash)) or `JT_SYNC_ADMIN_PASSWORD`.
-- **Proxy mode (`JT_SYNC_AUTH_MODE=proxy`):** your reverse proxy authenticates individual users (SSO, OIDC, forward-auth, or proxy user list) and forwards the username in `JT_SYNC_OPERATOR_HEADER` (default `X-Remote-User`), recorded as the operator of every action. Missing or malformed values (outside `[A-Za-z0-9._@+-]`, 1 to 64 chars) return `401`.
+- **Proxy mode (`JT_SYNC_AUTH_MODE=proxy`):** your reverse proxy authenticates individual users (SSO, OIDC, forward-auth, or proxy user list) and forwards the username in `JT_SYNC_OPERATOR_HEADER` (default `X-Remote-User`), recorded as the operator of every action. Missing or malformed values (outside `[A-Za-z0-9._@+-]`, 1 to 64 chars) return `401`. Optionally, if the proxy forwards `X-Sign-Out-Url` (an `/oauth2/sign_out` path), the web UI header shows a sign-out link; if the proxy answers expired API sessions with `401` and JSON `{"error":{"code":"signed_out"}}`, the web UI redirects through `/oauth2/start` to sign in again.
 
 > **Warning:** In proxy mode JT Sync trusts the identity header completely. Keep the port bound to `127.0.0.1` (or a private container network) and configure the proxy to **remove or overwrite** the identity header on every incoming request.
 

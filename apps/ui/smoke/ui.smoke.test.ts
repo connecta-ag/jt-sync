@@ -139,23 +139,33 @@ describe('Suite B: operator journeys', () => {
     } finally { await context.close(); }
   });
 
-  test('onboarding wizard: unsynced board and project, dry run, activate, listed on the overview', async () => {
+  test('onboarding wizard: unsynced board and project, dry run, continue draft, activate, listed on the overview', async () => {
     const { context, page, problems } = await open();
     try {
       await page.goto(host.base + '/flows/new');
       await page.getByRole('listbox', { name: 'Trello board' }).getByRole('button', { name: /^ACME Relaunch/ }).click();
       await page.getByRole('listbox', { name: 'Jira project' }).getByRole('button', { name: /^ACME ACME Relaunch/ }).click();
       assert.equal(await page.getByRole('textbox', { name: 'Flow name' }).inputValue(), 'acme');
-      await page.getByRole('button', { name: 'Next: Propose Mappings' }).click();
+      await page.getByRole('button', { name: 'Propose Mappings' }).click();
       await page.getByRole('button', { name: 'Run Adoption Dry Run' }).click();
       await page.getByText('Pairs to adopt').waitFor();
-      await page.getByText('2 cards, 2 issues, 1 attachment lines').waitFor();
+      await page.getByText('2 cards, 2 issues, 1 attachment line').waitFor();
+      // Leave the wizard via SPA navigation and reopen the draft (/flows/new?draft=acme), then go live without a 409.
+      await page.getByRole('link', { name: 'All flows', exact: true }).click();
+      await page.getByRole('link', { name: 'ACME Relaunch', exact: true }).click();
+      await page.getByRole('link', { name: 'Continue setup' }).click();
+      await page.getByRole('heading', { level: 1, name: /^Continue setup$/ }).waitFor();
+      assert.equal(await page.getByRole('textbox', { name: 'Flow name' }).inputValue(), 'acme');
+      await page.getByRole('button', { name: 'Propose Mappings' }).click();
+      await page.getByText(/These are the mappings saved with draft/).waitFor();
+      await page.getByRole('button', { name: 'Run Adoption Dry Run' }).click();
+      await page.getByText('Pairs to adopt').waitFor();
       await page.getByRole('button', { name: 'Continue to Go Live' }).click();
-      await page.getByRole('heading', { name: 'What happens now' }).waitFor();
-      await page.getByText(/Adopt 2 pairs, store 1 archived pairs suspended, and write 4 footers/).waitFor();
+      await page.getByRole('heading', { name: 'What happens when you go live' }).waitFor();
+      await page.getByText(/Adopt 2 pairs, keep 1 archived pair suspended, and write 4 link footers/).waitFor();
       await page.getByRole('checkbox', { name: /switched off any previous sync tool/ }).check();
       await page.getByRole('button', { name: 'Adopt & Start Sync' }).click();
-      await page.getByText('Flow ACME Relaunch is live').waitFor();
+      await page.getByRole('heading', { name: 'ACME Relaunch is live' }).waitFor();
       await page.getByRole('button', { name: 'Open flow' }).click();
       await page.getByRole('heading', { level: 1, name: /^ACME Relaunch/ }).waitFor();
       await page.getByRole('link', { name: 'All flows', exact: true }).click();

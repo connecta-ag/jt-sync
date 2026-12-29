@@ -80,6 +80,12 @@ export const TRELLO_FIELDS = [
   { id: 'aaaaaaaaaaaaaaaaaaaa0003', idModel: '', name: 'Billable', type: 'checkbox' },
   { id: 'aaaaaaaaaaaaaaaaaaaa0004', idModel: '', name: 'Customer ref', type: 'text' }
 ];
+/** Synthetic Task owner dropdown on test boards: initials + surname matching seeded users, plus one unmapped option. */
+export const TASK_OWNER_FIELD = { id: 'aaaaaaaaaaaaaaaaaaaa0005', idModel: '', name: 'Task owner', type: 'list', options: [
+  { id: 'aaaaaaaaaaaaaaaaaaaa0051', value: { text: 'A. Example' } },
+  { id: 'aaaaaaaaaaaaaaaaaaaa0052', value: { text: 'B. Example' } },
+  { id: 'aaaaaaaaaaaaaaaaaaaa0053', value: { text: 'External' } }] };
+export const TASK_OWNER_BOARDS = new Set([SEED_FLOWS.find(e => e.config.flow === 'staging')!.config.trello.boardId, NEW_BOARD.id]);
 const select = 'com.atlassian.jira.plugin.system.customfieldtypes:select';
 export const JIRA_FIELDS = [
   { fieldId: 'summary', name: 'Summary', schema: { type: 'string', system: 'summary' } },
@@ -124,7 +130,8 @@ export function fakeProviders(options: { fail?: { provider: 'jira' | 'trello'; s
       const c = byBoard(m[1]!);
       return c ? answer(200, [...(c.users ?? []).map(u => ({ id: u.trelloMemberId, fullName: u.displayName })), { id: NEW_COLLEAGUE.trello, fullName: NEW_COLLEAGUE.name }]) : answer(404, {});
     }
-    if ((m = /^\/1\/boards\/([a-f0-9]{24})\/customFields$/.exec(path))) return byBoard(m[1]!) ? answer(200, TRELLO_FIELDS.map(f => ({ ...f, idModel: m![1] }))) : answer(404, {});
+    if ((m = /^\/1\/boards\/([a-f0-9]{24})\/customFields$/.exec(path))) return byBoard(m[1]!)
+      ? answer(200, [...TRELLO_FIELDS, ...(TASK_OWNER_BOARDS.has(m[1]!) ? [TASK_OWNER_FIELD] : [])].map(f => ({ ...f, idModel: m![1] }))) : answer(404, {});
     if (path === '/1/members/me') return answer(200, alt ? { id: 'cccccccccccccccccccc0002', fullName: 'Ada Example', username: 'adaexample' } : { id: 'cccccccccccccccccccc0001', fullName: 'Trello Sync', username: 'trellosync' });
     if (path === '/1/members/me/boards') return answer(200, [...configs.map(c => ({ id: c.trello.boardId, name: boardName(c), shortLink: c.trello.boardShortLink, url: `https://trello.com/b/${c.trello.boardShortLink}/x`, closed: false })),
       { id: 'acacacacacacacacacacac02', name: 'Archived board', shortLink: 'Arch1234', url: 'https://trello.com/b/Arch1234/x', closed: true }]);

@@ -67,6 +67,38 @@ export function applyUserDiscovery(d: Draft, found: UserDiscovery): string[] {
   return fresh.map(u => u.trelloMemberId);
 }
 
+// ---- Task owner field ---------------------------------------------------------------------------
+/**
+ * Keeps the owner mapping valid against the people table after every edit: options of a person who is no longer a
+ * confirmed row are dropped, and the whole field goes when that left none, or when no one is confirmed (people sync
+ * off). A field chosen without any person yet stays (it is not written until the first option has one).
+ */
+export function pruneOwner(d: Draft): void {
+  if (!d.owner) return;
+  const confirmed = new Set(d.users.filter(u => u.confirmed).map(u => u.trelloMemberId));
+  if (!confirmed.size) { delete d.owner; return; }
+  const before = d.owner.options.length;
+  d.owner.options = d.owner.options.filter(o => confirmed.has(o.trelloMemberId));
+  if (before && !d.owner.options.length) delete d.owner;
+}
+/** The draft as it would be written: a field without a mapped option is no owner (for the unsaved-changes check). */
+export function asWritten(d: Draft): Draft {
+  if (!d.owner || d.owner.options.length) return d;
+  const { owner: _none, ...rest } = d;
+  return rest;
+}
+/** Sets the person of one owner option; '' leaves the option unmapped. */
+export function setOwnerOption(d: Draft, optionId: string, trelloMemberId: string): void {
+  if (!d.owner) return;
+  // A person stands for one option only; an option keeps its place in the list (no change for the same choice).
+  const options = d.owner.options.filter(o => o.optionId === optionId || !trelloMemberId || o.trelloMemberId !== trelloMemberId);
+  const at = options.findIndex(o => o.optionId === optionId);
+  if (!trelloMemberId) { if (at >= 0) options.splice(at, 1); }
+  else if (at >= 0) options[at] = { optionId, trelloMemberId };
+  else options.push({ optionId, trelloMemberId });
+  d.owner.options = options;
+}
+
 // ---- Raw JSON diff ------------------------------------------------------------------------------
 export interface DiffLine { kind: ' ' | '+' | '-' | '…'; text: string }
 /** Line diff (LCS) with two lines of context around each change; unchanged stretches collapse to "…". */
@@ -95,5 +127,6 @@ export function sectionOf(path: string): SectionId {
   if (path.startsWith('users')) return 'people';
   if (/^(labels|due)/.test(path)) return 'labels';
   if (/^(customFields|footerFields)/.test(path)) return 'fields';
+  if (path.startsWith('owner')) return 'people';
   return 'general';
 }

@@ -1,12 +1,13 @@
-import { PauseCircle, SlidersHorizontal } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
-import type { FlowDetail } from '../../server/api-types.ts';
-import { ApiFailure, useFlow } from './api.ts';
+import { ArrowRight, PauseCircle, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import type { FlowDetail, FlowSummary } from '../../server/api-types.ts';
+import { ApiFailure, useCancelDraft, useFlow } from './api.ts';
 import { fmtDateTime, fmtDuration, fmtNumber, relative, useNow } from './format.ts';
 import { navigate, useLocation } from './router.ts';
-import { FlowControls, JobPanel, ReactivateDialog, useFlowJob } from './controls.tsx';
+import { CompleteAdoptionAction, CompleteAdoptionNotice, FlowControls, JobPanel, ReactivateDialog, useFlowJob } from './controls.tsx';
+import { quietCompleteAdoption } from './onboarding-model.ts';
 import { ConfigTab, IssuesTab, PairsTab, WritesTab } from './tabs.tsx';
-import { Badge, ButtonLink, Card, Disclosure, Empty, HealthBadge, InternalLink, mono, Notice, PageHeader, Skeleton, Stat, SyncBridge, TabBar, textLink } from './ui.tsx';
+import { Badge, Button, ButtonLink, Card, ConfirmDialog, Disclosure, Empty, HealthBadge, InternalLink, mono, Notice, PageHeader, Skeleton, Stat, SyncBridge, TabBar, textLink } from './ui.tsx';
 
 const tabs = [
   { id: 'issues', label: 'Issues & Holds' },
@@ -16,7 +17,8 @@ const tabs = [
 ] as const;
 type TabId = typeof tabs[number]['id'];
 
-export const issueCount = (d: FlowDetail) => d.heldFields.length + d.recordHolds.length + d.suspendedPairs.length + d.intake.held.length
+/** What needs a person, as on the overview. Suspended pairs (archived cards) are listed on the tab but are no issue. */
+export const issueCount = (d: FlowDetail) => d.heldFields.length + d.recordHolds.length + d.intake.held.length
   + d.unmappedPeople.length + d.unmappedLabels.length;
 
 const counters = (c: FlowDetail['summary']['requestsTodayUtc']['jira']) => [c.rateLimited && `${c.rateLimited} × 429`, c.serverErrors && `${c.serverErrors} × 5xx`,
@@ -53,12 +55,42 @@ function MetricBar({ detail, now }: { detail: FlowDetail; now: number }) {
   );
 }
 
+const message = (error: unknown) => error instanceof Error ? error.message : null;
+
+/** A stopped wizard draft that never ran: continue its setup (adoption first) or discard it. */
+function DraftNotice({ summary: s, busy, onJob }: { summary: FlowSummary; busy: boolean; onJob: (jobId: string) => void }) {
+  const cancel = useCancelDraft();
+  const [confirm, setConfirm] = useState(false);
+  const close = () => { setConfirm(false); cancel.reset(); };
+  return (
+    <>
+      <Notice tone="blue">
+        <p className="font-medium">This flow is a draft of the onboarding wizard and has never run.</p>
+        <p className="text-fg-secondary">Its mappings and adoption dry run are saved on the host. Continue the setup to check the mappings, run the dry run again and go live.
+          It cannot simply be started: a plain start would sync without adopting the pairs that already exist.</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <ButtonLink variant="primary" size="sm" iconEnd={ArrowRight} to={`/flows/new?draft=${s.flow}`}>Continue setup</ButtonLink>
+          <Button variant="danger-subtle" size="sm" icon={Trash2} disabled={busy} onClick={() => setConfirm(true)}>Discard draft</Button>
+        </div>
+      </Notice>
+      <ConfirmDialog open={confirm} title={`Discard draft ${s.label}`} confirmLabel="Discard draft" variant="danger" busy={cancel.isPending} error={message(cancel.error)}
+        onConfirm={() => cancel.mutate({ flow: s.flow }, { onSuccess: accepted => { close(); onJob(accepted.jobId); } })} onClose={close}>
+        <p>Removes the stopped draft from the host: its configuration, its copy of the credentials, its adoption plan and dry run, and its registry entry. Trello and Jira stay untouched.</p>
+        <p>Afterwards the board and the project can be onboarded again.</p>
+      </ConfirmDialog>
+    </>
+  );
+}
+
 export function FlowDetailPage({ flow }: { flow: string }) {
   const { data, isPending, isError, error } = useFlow(flow);
   const { search } = useLocation();
   const now = useNow();
   const job = useFlowJob(flow);
   const [reactivate, setReactivate] = useState<number | null>(null);
+  // A discarded draft has no page any more.
+  const discarded = job.job?.action === 'cancel-draft' && job.job.status === 'succeeded';
+  useEffect(() => { if (discarded) navigate('/'); }, [discarded]);
   if (isPending) return <div className="space-y-6"><Skeleton className="h-16" /><Skeleton className="h-24" /><Skeleton className="h-72" /></div>;
   if (isError && !data) {
     return error instanceof ApiFailure && error.status === 404
@@ -88,14 +120,17 @@ export function FlowDetailPage({ flow }: { flow: string }) {
         <strong>{p.scope === '*' ? 'Global pause' : 'Flow paused'}:</strong> {p.reason ?? 'no reason recorded'}
         <span className="block text-xs text-fg-muted">{p.scope === '*' ? 'Set by Pause all writes; lifted only by Resume all on the overview.' : 'This flow\'s own pause (also set by a loop breaker); lifted by Resume writes above.'}</span>
       </Notice>)}
+      {data.adoptionWaiting > 0 && <CompleteAdoptionNotice summary={s} waiting={data.adoptionWaiting} busy={job.busy} onJob={job.setJobId} />}
       {s.health === 'stale' && <Notice tone="red">No cycle finished in the last {fmtDuration(s.staleAfterMs)}. Check <code className={mono}>journalctl -u {s.serviceUnit}</code>.</Notice>}
-      {s.health === 'never_started' && <Notice tone="slate">This flow is configured but has no state yet: its engine has never run.</Notice>}
+      {s.draft && <DraftNotice summary={s} busy={job.busy} onJob={job.setJobId} />}
+      {s.health === 'never_started' && !s.draft && <Notice tone="slate">This flow is configured but has no state yet: its engine has never run.</Notice>}
       <MetricBar detail={data} now={now} />
       <div>
         <TabBar label="Flow sections" idPrefix="tab" controls={id => `panel-${id}`} selected={tab} onSelect={select}
           tabs={tabs.map(t => ({ id: t.id, label: t.label, count: counts[t.id], countTone: t.id === 'issues' && issues > 0 ? 'amber' as const : undefined }))} />
         <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="pt-5">
-          {tab === 'issues' && <IssuesTab detail={data} now={now} actionsBusy={job.busy} onReactivate={setReactivate} />}
+          {tab === 'issues' && <IssuesTab detail={data} now={now} actionsBusy={job.busy} onReactivate={setReactivate}
+            suspendedAction={quietCompleteAdoption(data, job.busy) ? <CompleteAdoptionAction summary={s} onJob={job.setJobId} /> : undefined} />}
           {tab === 'writes' && <WritesTab flow={flow} now={now} />}
           {tab === 'pairs' && <PairsTab flow={flow} />}
           {tab === 'config' && <ConfigTab detail={data} />}

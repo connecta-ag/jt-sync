@@ -38,6 +38,7 @@ export function editableOf(c: SyncConfig, defaultTimeZone: string = DEFAULT_DUE.
     due: { timeZone: c.due?.timeZone ?? defaultTimeZone, time: c.due?.time ?? DEFAULT_DUE.time },
     customFields: structuredClone(c.customFields ?? []),
     footerFields: structuredClone(c.footerFields ?? []),
+    ...(c.owner ? { owner: ownerOf(c.owner) } : {}),
     adoption: { rule: c.adoption?.rule ?? null, archived: c.adoption?.archived ?? null }
   };
 }
@@ -56,6 +57,16 @@ export async function configResponse(source: FlowSource, installed: Installed): 
 
 // ---- Merge ---------------------------------------------------------------------------------------
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+/**
+ * The Task owner field as the file holds it: known keys only; none (undefined) for null, absent, or a field without
+ * a mapped option (the editor's state before the first person is chosen). Anything malformed is left to validation.
+ */
+export function ownerOf(v: unknown): SyncConfig['owner'] {
+  if (v === undefined || v === null) return undefined;
+  if (object(v) && Array.isArray(v.options) && !v.options.length) return undefined;
+  const picked = pickObj(v, ['trelloFieldId', 'options']);
+  return (object(picked) ? { ...picked, options: pick(picked.options, ['optionId', 'trelloMemberId']) } : picked) as SyncConfig['owner'];
+}
 /** Key-order independent JSON, for "unchanged" checks. */
 export const canonical = (v: unknown): string => Array.isArray(v) ? `[${v.map(canonical).join(',')}]`
   : object(v) ? `{${Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}` : JSON.stringify(v) ?? 'null';
@@ -64,6 +75,8 @@ export const pickObj = (v: unknown, keys: string[]) => object(v) ? Object.fromEn
 export const pick = (v: unknown, keys: string[]) => Array.isArray(v) ? v.map(item => pickObj(item, keys)) : v;
 
 const editableKeys = ['pollIntervalMs', 'dryRun', 'titleSeparator', 'intakePerCycle', 'trello', 'status', 'users', 'labels', 'due', 'customFields', 'footerFields', 'adoption'] as const;
+/** Editable but optional: absent means none. */
+const optionalKeys = ['owner'] as const;
 const trelloKeys = ['lists', 'listsResolvedAt', 'defaultListId'] as const;
 const adoptionKeys = ['rule', 'archived'] as const;
 
@@ -75,7 +88,7 @@ const adoptionKeys = ['rule', 'archived'] as const;
 export function mergeConfig(installed: Raw, input: unknown, defaultTimeZone: string = DEFAULT_DUE.timeZone): Raw {
   if (!object(input)) throw new BadRequest('config must be a JSON object');
   const refused = [
-    ...Object.keys(input).filter(k => !(editableKeys as readonly string[]).includes(k)),
+    ...Object.keys(input).filter(k => !(editableKeys as readonly string[]).includes(k) && !(optionalKeys as readonly string[]).includes(k)),
     ...(object(input.trello) ? Object.keys(input.trello).filter(k => !(trelloKeys as readonly string[]).includes(k)).map(k => `trello.${k}`) : []),
     ...(object(input.adoption) ? Object.keys(input.adoption).filter(k => !(adoptionKeys as readonly string[]).includes(k)).map(k => `adoption.${k}`) : [])
   ];
@@ -102,6 +115,8 @@ export function mergeConfig(installed: Raw, input: unknown, defaultTimeZone: str
     : input.customFields;
   set(merged, 'customFields', customFields, before.customFields);
   set(merged, 'footerFields', pick(input.footerFields, ['trelloFieldId', 'label']), before.footerFields);
+  const owner = ownerOf(input.owner);
+  if (canonical(owner) !== canonical(before.owner)) { if (owner === undefined) delete merged.owner; else merged.owner = owner; }
   const trello = merged.trello as unknown as Record<string, unknown>;
   set(trello, 'lists', pick(input.trello.lists, ['id', 'name', 'closed']), before.trello.lists);
   set(trello, 'listsResolvedAt', input.trello.listsResolvedAt, before.trello.listsResolvedAt);
@@ -189,6 +204,22 @@ export function diagnose(c: Raw): ConfigFieldError[] {
       if (fields.some(m => m?.trelloFieldId === f.trelloFieldId)) add(`footerFields.${i}`, `Footer row ${i + 1}: this Trello field is already a synced custom field`);
     });
     for (const t of new Set(dup(footer.map(f => f?.trelloFieldId)))) add('footerFields', `Trello field ${t} is a footer field twice`);
+    const owner = c.owner as unknown;
+    if (owner !== undefined) {
+      const name = (id: unknown) => users.find(u => object(u) && u.trelloMemberId === id)?.displayName ?? String(id);
+      if (!object(owner) || !hex24.test(String(owner.trelloFieldId)) || !Array.isArray(owner.options) || !owner.options.length) add('owner', 'Task owner field: choose a board field and a person for at least one of its options');
+      else {
+        if (fields.some(m => m?.trelloFieldId === owner.trelloFieldId)) add('owner', 'Task owner field: this board field is also a synced custom field; remove it there or choose another field');
+        const confirmedIds = new Set(confirmed.map(u => u.trelloMemberId));
+        (owner.options as unknown[]).forEach((o, i) => {
+          if (!object(o) || !hex24.test(String(o.optionId)) || !hex24.test(String(o.trelloMemberId))) add(`owner.options.${i}`, `Task owner field: option ${i + 1} needs a person`);
+          else if (!confirmedIds.has(o.trelloMemberId as string)) add(`owner.options.${i}`, `Task owner field: ${name(o.trelloMemberId)} is not a confirmed person; confirm them in the people table or choose someone else`);
+        });
+        const options = (owner.options as unknown[]).filter(object);
+        if (new Set(options.map(o => o.optionId)).size !== options.length) add('owner', 'Task owner field: an option is mapped twice');
+        for (const m of new Set(dup(options.map(o => o.trelloMemberId)))) add('owner', `Task owner field: ${name(m)} is chosen for two options`);
+      }
+    }
     if (!errors.length) {
       const worst = intakeWorstCase(c), intake = c.intakePerCycle ?? intakeDefault;
       if (intake * worst > intakeLimit) add('intakePerCycle', `Write budget: ${intake} new records × ${worst} worst-case writes = ${intake * worst}, more than ${intakeLimit} per cycle`);
@@ -262,6 +293,11 @@ export function summarize(before: Raw, after: Raw): string[] {
   }
   for (const m of a.customFields) if (!b.customFields.some(o => o.trelloFieldId === m.trelloFieldId)) out.push(`Custom field removed: ${fieldKey(m)}`);
   if (!same(a.footerFields, b.footerFields)) out.push(`Footer fields: ${a.footerFields.length} → ${b.footerFields.length}`);
+  if (!same(a.owner, b.owner)) {
+    const person = (id: string) => b.users.find(u => u.trelloMemberId === id)?.displayName ?? a.users.find(u => u.trelloMemberId === id)?.displayName ?? id;
+    const text = (o: EditableFlowConfig['owner']) => o ? `field ${o.trelloFieldId}, ${o.options.length} ${o.options.length === 1 ? 'option' : 'options'} mapped (${o.options.map(x => person(x.trelloMemberId)).join(', ')})` : 'none';
+    out.push(`Task owner field: ${text(a.owner)} → ${text(b.owner)}`);
+  }
   const worst = (c: Raw) => (c.intakePerCycle ?? intakeDefault) * intakeWorstCase(c);
   if (worst(before) !== worst(after)) out.push(`Worst-case intake writes per cycle: ${worst(before)} → ${worst(after)} of ${intakeLimit}`);
   return out;

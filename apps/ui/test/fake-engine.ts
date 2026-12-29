@@ -14,7 +14,7 @@ import { NEW_BOARD, writeFakeAdoption } from './fake-providers.ts';
 
 const {values, positionals} = parseArgs({allowPositionals: true, options: {
   config: {type: 'string'}, out: {type: 'string'}, plan: {type: 'string'}, 'dry-run': {type: 'boolean'}, pair: {type: 'string'},
-  dir: {type: 'string'}, rule: {type: 'string'}, archived: {type: 'string'}
+  dir: {type: 'string'}, rule: {type: 'string'}, archived: {type: 'string'}, flow: {type: 'string'}
 }});
 const command = positionals[0], file = values.config!;
 const config = loadConfig(file, command === 'adopt-plan' || !!values['dry-run']);
@@ -67,6 +67,9 @@ if (command === 'run') {
 } else if (command === 'reactivate') {
   if (values.pair === '999') { console.error('Unknown pair'); process.exit(1); }
   console.log(`Pair ${values.pair} reactivated without a write`);
+} else if (command === 'resume') {
+  const store = new Store(config.stateFile);
+  try { store.resume(values.flow ?? '*'); console.log('Resumed'); } finally { store.close(); }
 } else if (command === 'backup') {
   const store = new Store(config.stateFile);
   try { console.log(await backupState(config, store, values.dir)); } finally { store.close(); }

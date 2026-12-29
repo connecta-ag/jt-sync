@@ -8,7 +8,7 @@ import { ApiFailure, useApplyConfig, useDiscovery, useFlowConfig, useFlows, useJ
 import { JobPanel, useFlowJob } from './controls.tsx';
 import { navigate, useLocation } from './router.ts';
 import { FieldsSection, GeneralSection, LabelsSection, ListsSection, PeopleSection, type Discovered } from './settings-sections.tsx';
-import { applyStatusDiscovery, applyUserDiscovery, budget, canonical, intakeLimit, lineDiff, sectionOf, type Draft, type SectionId } from './settings-model.ts';
+import { applyStatusDiscovery, applyUserDiscovery, asWritten, budget, canonical, intakeLimit, lineDiff, pruneOwner, sectionOf, type Draft, type SectionId } from './settings-model.ts';
 import { Badge, Button, Card, CardHeader, CONTAINER, cx, dialogClass, DialogFooter, DialogTitle, Disclosure, Empty, Input, InternalLink, mono, Notice, PageHeader, Skeleton, StatusText, TabBar, textLink } from './ui.tsx';
 
 const sections: { id: SectionId; label: string; icon: typeof Gauge }[] = [
@@ -38,7 +38,7 @@ export function FlowSettingsPage({ flow }: { flow: string }) {
   latest.current = draft;
   // The draft starts from the configuration read on this visit, not from a cached one that a job may have replaced.
   useEffect(() => { if (data && !draft && !query.isFetching && !query.isError) setDraft(structuredClone(data.config)); }, [data, draft, query.isFetching, query.isError]);
-  const dirty = !!data && !!draft && canonical(draft) !== canonical(data.config);
+  const dirty = !!data && !!draft && canonical(asWritten(draft)) !== canonical(data.config);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); };
@@ -54,7 +54,8 @@ export function FlowSettingsPage({ flow }: { flow: string }) {
   }
   if (!draft) return null;
 
-  const update = (change: (d: Draft) => void) => { setErrors([]); setDraft(current => { const next = structuredClone(current!); change(next); return next; }); };
+  // Every edit keeps the owner field valid against the people table (pruneOwner).
+  const update = (change: (d: Draft) => void) => { setErrors([]); setDraft(current => { const next = structuredClone(current!); change(next); pruneOwner(next); return next; }); };
   const requested = search.get('section') as SectionId | null;
   const section: SectionId = requested && sections.some(s => s.id === requested) ? requested : 'general';
   const errorsOf = (id: SectionId) => errors.filter(e => sectionOf(e.path) === id);
@@ -78,7 +79,7 @@ export function FlowSettingsPage({ flow }: { flow: string }) {
           }), notes)} />}
           {section === 'people' && <PeopleSection {...base} errors={errorsOf('people')} fresh={fresh} found={discovered(users, () => users.mutate(undefined, {
             onSuccess: found => { const added = applyUserDiscovery(structuredClone(latest.current!), found); setFresh(prev => new Set([...prev, ...added])); update(d => { applyUserDiscovery(d, found); }); }
-          }))} />}
+          }))} fields={discovered(fields, () => fields.mutate())} />}
           {section === 'labels' && <LabelsSection {...base} errors={errorsOf('labels')} />}
           {section === 'fields' && <FieldsSection {...base} errors={errorsOf('fields')} found={discovered(fields, () => fields.mutate())} />}
         </div>

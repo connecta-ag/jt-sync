@@ -6,9 +6,10 @@ import type {
   ConfigFieldError, CustomDirection, CustomFieldMapping, FieldDiscovery, FlowConfigResponse, StatusDiscovery, UserDiscovery
 } from '../../server/api-types.ts';
 import { fmtDateTime, fmtDuration } from './format.ts';
-import { budget, intakeLimit, POLL_PRESETS, toggleStatus, type Draft } from './settings-model.ts';
+import { matchOwnerOptions, ownerPeople } from '../../server/mapping-rules.ts';
+import { budget, intakeLimit, POLL_PRESETS, setOwnerOption, toggleStatus, type Draft } from './settings-model.ts';
 import { Select } from './Select.tsx';
-import { Badge, Button, Card, CardHeader, Checkbox, ControlLine, cx, Disclosure, Empty, hint, IconButton, Input, mono, Notice, Segmented, SettingsRow, Switch } from './ui.tsx';
+import { Badge, Button, Card, CardHeader, Chip, ControlLine, cx, Disclosure, Empty, hint, IconButton, Input, mono, Notice, Segmented, SettingsRow, Switch } from './ui.tsx';
 
 export type Update = (change: (draft: Draft) => void) => void;
 export interface Discovered<T> { data: T | undefined; pending: boolean; error: string | null; run: () => void; notes?: string[] }
@@ -48,9 +49,9 @@ export function GeneralSection({ draft, update, readOnly, errors, info }: Base &
         <CardHeader title="Sync behaviour" />
         <Errors errors={errors} />
         <div className="divide-y divide-line-subtle">
-          <SettingsRow title="Dry run" help="Reads and plans writes only; sends no writes" htmlFor={`${id}-dry`}>
+          <SettingsRow title="Read-only mode" help="The running flow reads and plans, but sends no writes (the engine's dryRun)" htmlFor={`${id}-dry`}>
             <div className="flex items-center gap-2.5"><Switch id={`${id}-dry`} checked={draft.dryRun} disabled={readOnly} onChange={v => update(d => { d.dryRun = v; })} /><span className="text-sm leading-5 text-fg-secondary">{draft.dryRun ? 'On' : 'Off'}</span></div>
-            {draft.dryRun && <div className="mt-2.5"><Notice tone="amber">Dry run: the flow reads and plans writes only; it sends no writes to Jira or Trello until you turn this off.</Notice></div>}
+            {draft.dryRun && <div className="mt-2.5"><Notice tone="amber">Read-only mode: the flow reads and plans writes only; it sends no writes to Jira or Trello until you turn this off.</Notice></div>}
           </SettingsRow>
           <SettingsRow title="Poll interval" help="Slower polling saves request budget on quiet boards" htmlFor={`${id}-poll`}>
             <ControlLine>
@@ -80,9 +81,9 @@ export function GeneralSection({ draft, update, readOnly, errors, info }: Base &
         </div>
       </Card>
       <Card>
-        <CardHeader title="Adoption defaults" />
+        <CardHeader title="Adoption" description="Used once, when existing pairs are taken over (and on first alignment of new two-way custom fields)" />
         <div className="divide-y divide-line-subtle">
-          <SettingsRow title="Conflict rule" help="Which side wins when both changed since the last sync" htmlFor={`${id}-rule`}>
+          <SettingsRow title="Where the two sides differ" help="At adoption: which existing value is kept" htmlFor={`${id}-rule`}>
             <Select id={`${id}-rule`} value={draft.adoption.rule ?? ''} disabled={readOnly} className="min-w-60"
               onChange={v => update(d => { d.adoption.rule = (v || null) as Draft['adoption']['rule']; })}
               options={[{ value: '', label: 'Default (Trello leads)' }, { value: 'trello-leads', label: 'Trello leads' }, { value: 'last-change-wins', label: 'Last change wins' }]} />
@@ -127,13 +128,13 @@ export function ListsSection({ draft, update, readOnly, errors, found }: Base & 
         </SettingsRow>
         <SettingsRow title="Done status" help="Set on the issue when its card is archived; must be mapped to a list" htmlFor={`${id}-done`}>
           <Select id={`${id}-done`} value={draft.status.doneStatusId} disabled={readOnly} className="min-w-60" onChange={v => update(d => { d.status.doneStatusId = v; })}
-            options={[...(!statuses.some(s => s.id === draft.status.doneStatusId) ? [{ value: draft.status.doneStatusId, label: name(draft.status.doneStatusId) }] : []),
+            options={[...(!statuses.some(s => s.id === draft.status.doneStatusId) ? [{ value: draft.status.doneStatusId, label: name(draft.status.doneStatusId) || 'Choose the Done status' }] : []),
               ...statuses.map(s => ({ value: s.id, label: `${s.name}${mapped.has(s.id) ? '' : ' (not mapped)'}` }))]} />
         </SettingsRow>
       </div>
       <div className="overflow-x-auto border-t border-line-subtle">
         <table>
-          <thead><tr><th>Trello list (open)</th><th>Jira statuses</th><th>Transition target</th></tr></thead>
+          <thead><tr><th>Trello list</th><th>Jira statuses shown in this list</th><th title="The Jira status an issue moves to when its card enters the list">Card moved here sets</th></tr></thead>
           <tbody>
             {open.map(list => {
               const row = draft.status.lists.find(l => l.listId === list.id);
@@ -141,22 +142,24 @@ export function ListsSection({ draft, update, readOnly, errors, found }: Base & 
                 <tr key={list.id}>
                   <td className="font-medium whitespace-nowrap">{list.name}{list.id === draft.trello.defaultListId && <Badge tone="blue" className="ml-2">intake</Badge>}</td>
                   <td>
-                    <div className="flex flex-wrap gap-1.5">
-                      {statuses.map(s => {
-                        const on = !!row?.statusIds.includes(s.id);
-                        return (
-                          <label key={s.id} className={cx('inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors', on
-                            ? 'border-accent/35 bg-accent/10 text-fg' : 'border-line bg-surface text-fg-secondary hover:border-line-strong', readOnly && 'opacity-70')}>
-                            <Checkbox size="sm" checked={on} disabled={readOnly} onChange={() => toggle(list.id, s.id)} />{s.name}
-                          </label>);
-                      })}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {row?.statusIds.map(sid => (
+                        <Chip key={sid} onRemove={readOnly ? undefined : () => toggle(list.id, sid)} removeLabel={`Remove ${name(sid)} from ${list.name}`}>{name(sid)}</Chip>))}
+                      {!row && <Badge tone="amber">Not synced</Badge>}
+                      {!readOnly && (() => {
+                        // Statuses no list shows yet come first: they are the likely pick.
+                        const free = statuses.filter(s => !row?.statusIds.includes(s.id)).sort((a, b) => Number(mapped.has(a.id)) - Number(mapped.has(b.id)));
+                        return free.length > 0 && (
+                          <Select size="sm" aria-label={`Add a Jira status to ${list.name}`} value="" placeholder={row ? 'Add status' : 'Choose a status'} className="w-40" onChange={sid => toggle(list.id, sid)}
+                            options={free.map(s => ({ value: s.id, label: mapped.has(s.id) ? s.name : `${s.name} (not mapped yet)` }))} />);
+                      })()}
                     </div>
                   </td>
                   <td>
                     {row ? (
                       <Select size="sm" aria-label={`Transition target of ${list.name}`} value={row.defaultStatusId} disabled={readOnly || row.statusIds.length < 2}
                         onChange={v => update(d => { d.status.lists.find(l => l.listId === list.id)!.defaultStatusId = v; })}
-                        options={row.statusIds.map(sid => ({ value: sid, label: name(sid) }))} />) : <span className={hint}>not synced</span>}
+                        options={row.statusIds.map(sid => ({ value: sid, label: name(sid) }))} />) : <span className={hint}>–</span>}
                   </td>
                 </tr>);
             })}
@@ -165,14 +168,14 @@ export function ListsSection({ draft, update, readOnly, errors, found }: Base & 
         {!open.length && <Empty>No open lists known. Refresh from Jira & Trello.</Empty>}
       </div>
       <p className={cx(hint, 'border-t border-line-subtle px-5 py-3')}>
-        A card in a list without statuses is not synced. Lists last read {draft.trello.listsResolvedAt ? fmtDateTime(draft.trello.listsResolvedAt) : 'never'}.
+        Cards in a list without a status are not synced. With several statuses, moving a card into the list sets the one on the right. Lists last read {draft.trello.listsResolvedAt ? fmtDateTime(draft.trello.listsResolvedAt) : 'never'}.
       </p>
     </Card>
   );
 }
 
 // ---- 3. People ----------------------------------------------------------------------------------
-export function PeopleSection({ draft, update, readOnly, errors, found, fresh }: Base & { found: Discovered<UserDiscovery>; fresh: Set<string> }) {
+export function PeopleSection({ draft, update, readOnly, errors, found, fresh, fields }: Base & { found: Discovered<UserDiscovery>; fresh: Set<string>; fields: Discovered<FieldDiscovery> }) {
   const [remembered, setRemembered] = useState<string[] | null>(null);
   const enabled = draft.users.some(u => u.confirmed);
   const members = found.data?.members ?? [], jiraUsers = found.data?.jiraUsers ?? [];
@@ -183,14 +186,16 @@ export function PeopleSection({ draft, update, readOnly, errors, found, fresh }:
   };
   const used = new Set(draft.users.map(u => u.trelloMemberId));
   return (
+    <div className="space-y-5">
     <Card>
-      <CardHeader title="People" count={draft.users.length} aside={!readOnly && <DiscoverButton found={found} label="Discover / refresh users" />} />
+      <CardHeader title="People" count={draft.users.length} description={draft.users.length ? `${draft.users.filter(u => u.confirmed).length} confirmed · ${draft.users.filter(u => !u.confirmed).length} not confirmed (not synced)` : undefined}
+        aside={!readOnly && <DiscoverButton found={found} label="Discover / refresh users" />} />
       <DiscoveryState found={found}>
         {found.data && <> {fresh.size ? `${fresh.size} new name ${fresh.size === 1 ? 'match' : 'matches'} added (unconfirmed).` : 'No new name matches.'}</>}
       </DiscoveryState>
       {found.data?.tokenOwner && <div className="px-5 pt-2"><Notice tone="amber">The sync account ({found.data.tokenOwner}) is matched: confirming it assigns records to the sync account.</Notice></div>}
       {found.data && (found.data.noMatch.trello.length > 0) && <p className={cx(hint, 'px-5 pt-2')}>Board members without a unique Jira match: {found.data.noMatch.trello.join(', ')}</p>}
-      <Errors errors={errors} />
+      <Errors errors={errors.filter(e => !e.path.startsWith('owner'))} />
       <div className="px-5 py-4">
         <Switch checked={enabled} disabled={readOnly || (!enabled && !remembered?.length)} onChange={setEnabled}>
           <span className="font-medium">People sync {enabled ? 'enabled' : 'disabled'}</span>
@@ -236,6 +241,94 @@ export function PeopleSection({ draft, update, readOnly, errors, found, fresh }:
           {(!members.length || !jiraUsers.length) && <span className={hint}>Discover users first to pick members and Jira users.</span>}
         </div>)}
     </Card>
+    <OwnerSection draft={draft} update={update} readOnly={readOnly} errors={errors.filter(e => e.path.startsWith('owner'))} found={fields} />
+    </div>
+  );
+}
+
+/**
+ * The Task owner field: a board dropdown whose chosen person becomes the Jira assignee. One person per option;
+ * options without a person are not written. Names come from field discovery; without it the mapping shows by id.
+ */
+function OwnerSection({ draft, update, readOnly, errors, found }: Base & { found: Discovered<FieldDiscovery> }) {
+  const id = useId();
+  const [suggested, setSuggested] = useState<string | null>(null);
+  const owner = draft.owner, f = found.data;
+  const people = ownerPeople(draft.users);
+  const dropdowns = f?.trello.filter(t => t.type === 'list') ?? [];
+  const field = owner ? f?.trello.find(t => t.id === owner.trelloFieldId) : undefined;
+  const synced = new Set(draft.customFields.map(m => m.trelloFieldId));
+  const name = (memberId: string) => draft.users.find(u => u.trelloMemberId === memberId)?.displayName ?? memberId;
+  const personOf = (optionId: string) => owner?.options.find(o => o.optionId === optionId)?.trelloMemberId ?? '';
+  const usedBy = new Map(owner?.options.map(o => [o.trelloMemberId, o.optionId]) ?? []);
+  // Mapped options the board no longer offers: shown so they can be cleared.
+  const gone = field ? owner!.options.filter(o => !field.options.some(x => x.id === o.optionId)) : [];
+  const open = field ? field.options.filter(o => !personOf(o.id)) : [];
+  const noPeople = !people.length;
+  const choose = (value: string) => { setSuggested(null); update(d => { if (!value) delete d.owner; else if (d.owner?.trelloFieldId !== value) d.owner = { trelloFieldId: value, options: [] }; }); };
+  const suggest = () => {
+    if (!field || !owner) return;
+    const free = people.filter(p => !usedBy.has(p.trelloMemberId));
+    const matches = matchOwnerOptions(open, free);
+    setSuggested(matches.length ? `${matches.length} of ${open.length} open ${open.length === 1 ? 'option' : 'options'} matched by name. Check them before you apply.`
+      : 'No open option matches a confirmed person by name.');
+    if (matches.length) update(d => { for (const m of matches) setOwnerOption(d, m.optionId, m.trelloMemberId); });
+  };
+  const fieldOptions = [{ value: '', label: 'None' },
+    ...(owner && !field ? [{ value: owner.trelloFieldId, label: f ? 'Field not on the board any more' : 'Chosen field (read the board fields to see its name)' }] : []),
+    ...dropdowns.map(t => ({ value: t.id, label: synced.has(t.id) ? `${t.name} (synced as a custom field)` : t.name, disabled: synced.has(t.id) }))];
+  return (
+    <Card>
+      <CardHeader title="Task owner field" description="The person chosen in this card field becomes the Jira assignee. Reassigning in Jira updates the field. Card members stay as they are."
+        aside={!readOnly && !f && <DiscoverButton found={found} label="Read board fields" />} />
+      {found.error && <div className="px-5 pt-4"><Notice tone="red">{found.error}</Notice></div>}
+      <Errors errors={errors} />
+      {noPeople && <div className="px-5 pt-4"><Notice tone="amber">This field needs confirmed people: turn on people sync and confirm the people above first.</Notice></div>}
+      <div className="divide-y divide-line-subtle">
+        <SettingsRow title="Board field" help="A dropdown field of the Trello board" htmlFor={`${id}-field`}>
+          <Select id={`${id}-field`} value={owner?.trelloFieldId ?? ''} disabled={readOnly || (!owner && (noPeople || !f))} className="min-w-60" onChange={choose} options={fieldOptions} />
+          {!f && !owner && <p className={cx(hint, 'mt-1.5')}>Read the board fields to choose one.</p>}
+          {f && !dropdowns.length && <p className={cx(hint, 'mt-1.5')}>This board has no dropdown field.</p>}
+        </SettingsRow>
+      </div>
+      {owner && field && (
+        <div className="overflow-x-auto border-t border-line-subtle">
+          <table>
+            <thead><tr><th>Option in Trello</th><th>Person (Jira assignee)</th></tr></thead>
+            <tbody>
+              {field.options.map(o => {
+                const current = personOf(o.id);
+                return (
+                  <tr key={o.id}>
+                    <td className="font-medium">{o.name}</td>
+                    <td>
+                      <Select size="sm" aria-label={`Person for ${o.name}`} value={current} disabled={readOnly || noPeople} className="w-56"
+                        onChange={v => { setSuggested(null); update(d => { setOwnerOption(d, o.id, v); }); }}
+                        options={[{ value: '', label: 'Not mapped' }, ...people.map(p => ({ value: p.trelloMemberId, label: p.displayName,
+                          disabled: usedBy.has(p.trelloMemberId) && usedBy.get(p.trelloMemberId) !== o.id }))]} />
+                    </td>
+                  </tr>);
+              })}
+              {gone.map(o => (
+                <tr key={o.optionId}>
+                  <td><span className="text-fg-muted">Option no longer on the board</span></td>
+                  <td><span className="inline-flex items-center gap-2">{name(o.trelloMemberId)}
+                    {!readOnly && <IconButton icon={Trash2} tone="danger" size="sm" label={`Remove the mapping of ${name(o.trelloMemberId)}`} onClick={() => update(d => { setOwnerOption(d, o.optionId, ''); })} />}</span></td>
+                </tr>))}
+            </tbody>
+          </table>
+          {!field.options.length && <Empty>This field has no options yet.</Empty>}
+        </div>)}
+      {owner && !field && owner.options.length > 0 && (
+        <p className={cx(hint, 'border-t border-line-subtle px-5 py-3')}>{owner.options.length} {owner.options.length === 1 ? 'option' : 'options'} mapped: {owner.options.map(o => name(o.trelloMemberId)).join(', ')}.{f ? '' : ' Read the board fields to change them.'}</p>)}
+      {owner && (
+        <div className="flex flex-wrap items-center gap-3 border-t border-line-subtle px-5 py-3.5">
+          {!readOnly && field && open.length > 0 && !noPeople && <Button icon={WandSparkles} onClick={suggest}>Suggest from names</Button>}
+          <span className={hint} aria-live="polite">{suggested
+            ?? (!owner.options.length ? 'No option has a person yet: the field is not saved until at least one has.'
+              : `${owner.options.length} ${owner.options.length === 1 ? 'option has' : 'options have'} a person. Options left “Not mapped” do not change the assignee.`)}</span>
+        </div>)}
+    </Card>
   );
 }
 
@@ -246,7 +339,7 @@ export function LabelsSection({ draft, update, readOnly, errors }: Base) {
   return (
     <div className="space-y-5">
       <Card>
-        <CardHeader title="Labels" count={draft.labels.map.length} />
+        <CardHeader title="Labels" aside={<span className={hint}>Same names match automatically · {draft.labels.map.length} {draft.labels.map.length === 1 ? 'override' : 'overrides'}</span>} />
         <Errors errors={errors.filter(e => e.path.startsWith('labels'))} />
         <div className="px-5 py-4">
           <Switch checked={draft.labels.createMissingBoardLabels} disabled={readOnly} onChange={v => update(d => { d.labels.createMissingBoardLabels = v; })}>
@@ -255,7 +348,7 @@ export function LabelsSection({ draft, update, readOnly, errors }: Base) {
           <p className={cx(hint, 'mt-1.5 pl-[46px]')}>Off: a Jira label without a board label stays unmapped. On: the board label is created (one more write per new record).</p>
         </div>
         <div className="border-t border-line-subtle">
-          <p className={cx(hint, 'px-5 py-3')}>Labels with the same name match by default. Overrides pair a Trello label with a differently named Jira label (no spaces in Jira labels).</p>
+          <p className={cx(hint, 'px-5 py-3')}>An override pairs a Trello label with a differently named Jira label (no spaces in Jira labels).</p>
           {draft.labels.map.length > 0 && <table>
             <thead><tr><th>Trello label</th><th>Jira label</th><th><span className="sr-only">Remove</span></th></tr></thead>
             <tbody>
@@ -323,7 +416,7 @@ export function FieldsSection({ draft, update, readOnly, errors, found }: Base &
   const trelloName = (fid: string) => f?.trello.find(t => t.id === fid)?.name ?? fid;
   const jiraField = (fid: string) => f?.jira.find(j => j.id === fid);
   const inCustom = new Set(draft.customFields.map(m => m.trelloFieldId)), inFooter = new Set(draft.footerFields.map(x => x.trelloFieldId));
-  const free = f?.trello.filter(t => !inCustom.has(t.id) && !inFooter.has(t.id)) ?? [];
+  const free = f?.trello.filter(t => !inCustom.has(t.id) && !inFooter.has(t.id) && t.id !== draft.owner?.trelloFieldId) ?? [];
   /** A fresh mapping: the first compatible Jira field unless one is given; a Jira boolean gets its only possible value map. */
   const mappingFor = (trelloId: string, jiraId: string | undefined, keep?: CustomFieldMapping): CustomFieldMapping => {
     const t = f!.trello.find(x => x.id === trelloId), j = jiraField(jiraId ?? f!.compatible[trelloId]?.[0] ?? '');
@@ -336,11 +429,11 @@ export function FieldsSection({ draft, update, readOnly, errors, found }: Base &
   const inJira = new Set(draft.customFields.map(m => m.jiraFieldId));
   const addProposals = () => update(d => {
     for (const p of f!.proposals) {
-      if (d.customFields.some(m => m.trelloFieldId === p.trello.id || m.jiraFieldId === p.jira.id) || d.footerFields.some(x => x.trelloFieldId === p.trello.id)) continue;
+      if (d.customFields.some(m => m.trelloFieldId === p.trello.id || m.jiraFieldId === p.jira.id) || d.footerFields.some(x => x.trelloFieldId === p.trello.id) || d.owner?.trelloFieldId === p.trello.id) continue;
       d.customFields.push(mappingFor(p.trello.id, p.jira.id));
     }
   });
-  const proposable = f?.proposals.filter(p => !inCustom.has(p.trello.id) && !inFooter.has(p.trello.id) && !inJira.has(p.jira.id)).length ?? 0;
+  const proposable = f?.proposals.filter(p => !inCustom.has(p.trello.id) && !inFooter.has(p.trello.id) && !inJira.has(p.jira.id) && p.trello.id !== draft.owner?.trelloFieldId).length ?? 0;
   return (
     <div className="space-y-5">
       <Card>

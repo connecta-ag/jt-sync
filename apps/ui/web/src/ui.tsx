@@ -1,6 +1,6 @@
 // The JT Sync component library: Tailwind on native elements, semantic tokens from index.css (no component package).
 // The custom listbox lives in Select.tsx.
-import { AlertTriangle, ArrowLeft, ArrowLeftRight, Check, CheckCircle2, ChevronRight, CircleAlert, ExternalLink as ExternalIcon, Info, type LucideIcon } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowLeftRight, Check, CheckCircle2, ChevronRight, CircleAlert, ExternalLink as ExternalIcon, Info, X, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref } from 'react';
 import type { Health, PairState } from '../../server/api-types.ts';
 import { onLinkClick } from './router.ts';
@@ -213,17 +213,24 @@ const buttonClass = (variant: ButtonVariant = 'secondary', size: ControlSize = '
   cx('inline-flex shrink-0 items-center justify-center rounded-lg border font-medium whitespace-nowrap transition-[background-color,border-color,color,box-shadow] duration-150 select-none disabled:opacity-50',
     buttonVariants[variant], buttonSizes[size].box);
 
-type ButtonProps = { variant?: ButtonVariant; size?: ControlSize; icon?: LucideIcon; iconClassName?: string; children: ReactNode } & ButtonHTMLAttributes<HTMLButtonElement>;
-export function Button({ variant = 'secondary', size = 'md', icon: Icon, iconClassName, children, className, ...props }: ButtonProps) {
+type ButtonProps = { variant?: ButtonVariant; size?: ControlSize; icon?: LucideIcon; iconEnd?: LucideIcon; iconClassName?: string; children: ReactNode } & ButtonHTMLAttributes<HTMLButtonElement>;
+/** `icon` leads the label; `iconEnd` trails it (forward navigation: "Next →"). */
+export function Button({ variant = 'secondary', size = 'md', icon: Icon, iconEnd: IconEnd, iconClassName, children, className, ...props }: ButtonProps) {
   return (
     <button type="button" {...props} className={cx(buttonClass(variant, size), className)}>
       {Icon && <Icon aria-hidden className={cx(buttonSizes[size].icon, 'shrink-0', iconClassName)} />}{children}
+      {IconEnd && <IconEnd aria-hidden className={cx(buttonSizes[size].icon, 'shrink-0')} />}
     </button>
   );
 }
 /** Navigation that looks like a Button. */
-export function ButtonLink({ to, variant = 'secondary', size = 'md', icon: Icon, children, className }: { to: string; variant?: ButtonVariant; size?: ControlSize; icon?: LucideIcon; children: ReactNode; className?: string }) {
-  return <InternalLink to={to} className={cx(buttonClass(variant, size), className)}>{Icon && <Icon aria-hidden className={cx(buttonSizes[size].icon, 'shrink-0')} />}{children}</InternalLink>;
+export function ButtonLink({ to, variant = 'secondary', size = 'md', icon: Icon, iconEnd: IconEnd, children, className }: { to: string; variant?: ButtonVariant; size?: ControlSize; icon?: LucideIcon; iconEnd?: LucideIcon; children: ReactNode; className?: string }) {
+  return (
+    <InternalLink to={to} className={cx(buttonClass(variant, size), className)}>
+      {Icon && <Icon aria-hidden className={cx(buttonSizes[size].icon, 'shrink-0')} />}{children}
+      {IconEnd && <IconEnd aria-hidden className={cx(buttonSizes[size].icon, 'shrink-0')} />}
+    </InternalLink>
+  );
 }
 /** An icon-only button: always labelled, the icon optically centred. */
 export function IconButton({ icon: Icon, label, tone = 'default', size = 'md', className, iconClassName, ...props }: {
@@ -236,6 +243,27 @@ export function IconButton({ icon: Icon, label, tone = 'default', size = 'md', c
           : 'hover:not-disabled:bg-surface-muted hover:not-disabled:text-fg active:not-disabled:bg-control-active', className)}>
       <Icon aria-hidden className={cx('size-4', iconClassName)} />
     </button>
+  );
+}
+
+/** Navigation that looks like an IconButton: always labelled. `leave` loads the address from the server (sign-out) instead of routing in place. */
+export function IconLink({ to, icon: Icon, label, size = 'md', className, leave }: { to: string; icon: LucideIcon; label: string; size?: ControlSize; className?: string; leave?: boolean }) {
+  const look = cx('inline-grid shrink-0 place-items-center rounded-lg align-middle text-fg-muted transition-colors duration-150 hover:bg-surface-muted hover:text-fg active:bg-control-active', size === 'sm' ? 'size-8' : 'size-9', className);
+  const icon = <Icon aria-hidden className="size-4" />;
+  if (leave) return <a href={to} aria-label={label} title={label} className={look}>{icon}</a>;
+  return <InternalLink to={to} aria-label={label} title={label} className={look}>{icon}</InternalLink>;
+}
+/** A chosen value as a pill; with `onRemove` it carries its own small remove button. */
+export function Chip({ children, onRemove, removeLabel, className }: { children: ReactNode; onRemove?: () => void; removeLabel?: string; className?: string }) {
+  return (
+    <span className={cx('inline-flex h-7 items-center rounded-md border border-accent/30 bg-accent/10 text-xs font-medium whitespace-nowrap text-fg', onRemove ? 'pr-0.5 pl-2' : 'px-2', className)}>
+      {children}
+      {onRemove && (
+        <button type="button" aria-label={removeLabel} title={removeLabel} onClick={onRemove}
+          className="ml-1 inline-grid size-5 shrink-0 place-items-center rounded text-fg-muted transition-colors hover:bg-accent/15 hover:text-fg">
+          <X aria-hidden className="size-3" />
+        </button>)}
+    </span>
   );
 }
 
@@ -367,7 +395,8 @@ export function TabBar<T extends string>({ label, tabs, selected, onSelect, idPr
         const on = t.id === selected;
         return (
           <button key={t.id} ref={el => { buttons.current[i] = el; }} type="button" role="tab" id={`${idPrefix}-${t.id}`}
-            tabIndex={on ? 0 : -1} aria-selected={on} aria-controls={controls(t.id)} onClick={() => onSelect(t.id)}
+            tabIndex={on ? 0 : -1} aria-selected={on} aria-controls={controls(t.id)}
+            onClick={event => { onSelect(t.id); event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }}
             onKeyDown={event => {
               if (event.key === 'ArrowRight') { event.preventDefault(); move(i + 1); }
               else if (event.key === 'ArrowLeft') { event.preventDefault(); move(i - 1); }

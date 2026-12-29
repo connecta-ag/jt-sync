@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react';
 
 const numberFormat = new Intl.NumberFormat('en-GB');
 export const fmtNumber = (value: number) => numberFormat.format(value);
+/** "1 pair", "2 pairs"; an irregular plural is passed as the third argument. */
+export const plural = (count: number, one: string, many = `${one}s`) => `${fmtNumber(count)} ${count === 1 ? one : many}`;
+const timeOnly = new Intl.DateTimeFormat('en-GB', { timeStyle: 'medium' });
+export const fmtTime = (value: string | number) => timeOnly.format(new Date(value));
 const dateTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'medium' });
 export const fmtDateTime = (value: string | number) => dateTime.format(new Date(value));
 

@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
-  ActivateRequest, AlertConfigRequest, AlertConfigView, AlertTestResult, ApiError, CredentialCandidate, CredentialsResponse, CredentialTestResult, ConfigRequest, ConfigValidation, DryRunSummary, FieldDiscovery, FlowConfigResponse, FlowDetail, FlowsResponse, HealthResponse, InstanceResponse, InstanceUpdate, Job, JobAccepted, JobsResponse,
+  ActivateRequest, AlertConfigRequest, AlertConfigView, AlertTestResult, ApiError, CredentialCandidate, CredentialsResponse, CredentialTestResult, ConfigRequest, ConfigValidation, DraftResponse, DryRunSummary, FieldDiscovery, FlowConfigResponse, FlowDetail, FlowsResponse, HealthResponse, InstanceResponse, InstanceUpdate, Job, JobAccepted, JobsResponse, MeResponse,
   OnboardingIdentity, OnboardingSources, PairsResponse, PauseAllResponse, PauseResponse, PrepareRequest, ProposeResponse, StatusDiscovery, UserDiscovery, WritesResponse
 } from '../../server/api-types.ts';
 
@@ -10,6 +10,21 @@ export class ApiFailure extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly details?: unknown) { super(message); }
 }
 
+/**
+ * A reverse-proxy sign-in gate answers 401 "signed_out" once the session has ended: through sign-in and back to this
+ * page. At most once a minute, so a gate that keeps refusing cannot loop the browser.
+ */
+export function signInAgain(now = Date.now(), store: Pick<Storage, 'getItem' | 'setItem'> = window.sessionStorage, go: (to: string) => void = to => window.location.assign(to),
+  here = window.location.pathname + window.location.search): boolean {
+  const key = 'jt-sync-sign-in';
+  let last = 0;
+  try { last = Number(store.getItem(key) ?? 0); } catch { /* private mode */ }
+  if (last > 0 && now - last < 60_000) return false;
+  try { store.setItem(key, String(now)); } catch { /* private mode */ }
+  go(`/oauth2/start?rd=${encodeURIComponent(here)}`);
+  return true;
+}
+
 async function getJson<T>(path: string, signal?: AbortSignal, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, signal, headers: { Accept: 'application/json', ...init.headers } });
   const text = await res.text();
@@ -17,6 +32,7 @@ async function getJson<T>(path: string, signal?: AbortSignal, init: RequestInit 
   try { body = JSON.parse(text); } catch { throw new ApiFailure(res.status, 'invalid_response', `Unexpected response (HTTP ${res.status})`); }
   if (!res.ok) {
     const error = (body as ApiError).error;
+    if (res.status === 401 && error?.code === 'signed_out') signInAgain();
     throw new ApiFailure(res.status, error?.code ?? 'error', error?.message ?? `HTTP ${res.status}`, error?.details);
   }
   return body as T;
@@ -31,6 +47,9 @@ const noRetryOn404 = (count: number, error: Error) => !(error instanceof ApiFail
 
 export const useFlows = () => useQuery({
   queryKey: ['flows'], queryFn: ({ signal }) => getJson<FlowsResponse>('/api/v1/flows', signal), refetchInterval: POLL_MS
+});
+export const useMe = () => useQuery({
+  queryKey: ['me'], queryFn: ({ signal }) => getJson<MeResponse>('/api/v1/me', signal), staleTime: 300_000
 });
 export const useHealth = () => useQuery({
   queryKey: ['health'], queryFn: ({ signal }) => getJson<HealthResponse>('/api/v1/health', signal), staleTime: 300_000
@@ -56,6 +75,12 @@ export const JOB_POLL_MS = 1500;
 const postJson = <T>(path: string, body: object = {}) =>
   getJson<T>(path, undefined, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin' });
 const flowPath = (flow: string) => `/api/v1/flows/${encodeURIComponent(flow)}`;
+
+/**
+ * When the page refetches after a job (ms from its end): at once, and once more one poll interval later, because a
+ * restarted flow needs a cycle before its status, holds and waiting pairs are current. Nothing while it runs.
+ */
+export const jobRefreshDelays = (status: Job['status'] | undefined): number[] => !status || status === 'running' ? [] : [0, POLL_MS];
 
 /** Refetches everything that a pause, a resume or a finished job can change. */
 export function useRefreshFlows() {
@@ -84,6 +109,14 @@ export function useStartJob(flow: string) {
   return useMutation({
     mutationFn: (input: { action: 'start' | 'stop' } | { action: 'reactivate'; pairId: number }) =>
       postJson<JobAccepted>(input.action === 'reactivate' ? `${flowPath(flow)}/pairs/${input.pairId}/reactivate` : `${flowPath(flow)}/${input.action}`),
+    onSuccess: accepted => { client.setQueryData(['job', accepted.jobId], accepted.job); void client.invalidateQueries({ queryKey: ['jobs', flow] }); }
+  });
+}
+/** Complete adoption: stops the flow, adopts waiting or reopened pairs, starts it again. */
+export function useCompleteAdoption(flow: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => postJson<JobAccepted>(`${flowPath(flow)}/complete-adoption`),
     onSuccess: accepted => { client.setQueryData(['job', accepted.jobId], accepted.job); void client.invalidateQueries({ queryKey: ['jobs', flow] }); }
   });
 }
@@ -140,6 +173,12 @@ export const usePrepareDryRun = () => useJobMutation<PrepareRequest>(() => '/api
 export const useActivateFlow = () => useJobMutation<ActivateRequest>(() => '/api/v1/onboarding/activate');
 export const useCancelDraft = () => useJobMutation<{ flow: string }>(() => '/api/v1/onboarding/cancel');
 export const useRemoveFlow = () => useJobMutation<{ flow: string }>(body => `${flowPath(body.flow)}/remove`, body => ({ confirmFlow: body.flow }));
+/** A stopped, never-started draft as the wizard continues it (/flows/new?draft=FLOW); never cached across visits. */
+export const useDraft = (flow: string | null) => useQuery({
+  queryKey: ['draft', flow], enabled: !!flow,
+  queryFn: ({ signal }) => getJson<DraftResponse>(`/api/v1/onboarding/draft/${encodeURIComponent(flow!)}`, signal),
+  staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false, retry: false
+});
 /** The dry-run summary of a draft; `run` changes after every finished dry-run job so the summary is read again. */
 export const useDryRun = (flow: string, run: string | null) => useQuery({
   queryKey: ['dry-run', flow, run], enabled: !!run,

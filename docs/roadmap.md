@@ -19,7 +19,8 @@ This checklist tracks what remains before tagging `v1.0.0`.
 ## Remaining steps to v1.0.0
 
 ### 1. Push and verify GitHub CI and container release pipeline
-- [ ] Push local `main` (docs harness, `lastCompletedCycle` fix, 429 wait logging) to GitHub and verify `.github/workflows/ci.yml` passes on push and PR.
+- [x] Pushed `main` (docs harness, `lastCompletedCycle` fix, 429 wait logging); `.github/workflows/ci.yml` passes on push (`d94cea5`, 20 December 2026).
+- [ ] Verify the reworked `ci.yml` (docs-only fast path, UI smoke job) on a pull request; the last pull request run predates that rework.
 - [ ] Tag a release candidate (`v0.2.0` or `v1.0.0-rc.1`) and verify the multi-arch container image (`linux/amd64`, `linux/arm64`) publishes cleanly to GHCR and starts from `docker-compose.yml` without a local build.
 
 ### 2. Dedicated sandbox production trial in Docker Compose (7+ days)

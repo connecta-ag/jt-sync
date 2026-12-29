@@ -215,3 +215,17 @@ test('An issue arriving from the search and later from the walk gets exactly one
   assert.equal(f.writes().filter(request => request.method === 'POST').length, 1);
   assert.equal(f.store.pairs(f.config.flow).length, 1);
 });
+
+test('probeIssueNumbers probes serially and stops immediately on a fatal error on the first key', async () => {
+  let inFlight = 0, maxInFlight = 0;
+  const reads: number[] = [];
+  await assert.rejects(probeIssueNumbers(200, '20001', async n => {
+    reads.push(n);
+    inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    inFlight--;
+    throw new ProviderError('jira', 500, 'server error');
+  }, () => {}), /HTTP 500/);
+  assert.deepEqual(reads, [201], 'Fatal error on first key must not dispatch subsequent reads');
+  assert.equal(maxInFlight, 1);
+});

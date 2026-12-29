@@ -60,9 +60,14 @@ export const jiraLabelPattern = String.raw`\[Jira (?:\\.|[^\\\[\]\r\n])+\]`;
 const markdownLine = (link: Link, files: AttachmentLink[], opts: FooterOptions) => cardFooterText(href(link, files, opts), opts) + files.map(file => file.more ? `\n┆ ${file.name}` : `\n┆ [${label(file.name)}](<${file.url.replace(/>/g, '%3E')}>)`).join('');
 const fieldLine = /^[^\r\n]+: [^\r\n]+$/;
 const summary = /^and \d+ more on (?:Jira|Trello)$/;
+// Trello's editor marks a link it shows as text with a zero-width title when a person saves the description:
+// [Jira Task](url "\u200c"). The engine's own footer stays its footer with it; any other title is a person's change.
+const editorTitle = '(?:[ \\t]+"\\u200c")?';
+const rowsPattern = new RegExp(`^(?:\\r?\\n┆ (?:\\[(?:\\\\.|[^\\]])*\\]\\(<[^>]+>${editorTitle}\\)|and \\d+ more on (?:Jira|Trello)))*`);
+const rowPattern = new RegExp(`┆ (?:\\[((?:\\\\.|[^\\]])*)\\]\\(<([^>]+)>${editorTitle}\\)|(and \\d+ more on (?:Jira|Trello)))`, 'g');
 function markdownRows(raw: string): {length: number; files: AttachmentLink[]} {
-  const rows = raw.match(/^(?:\r?\n┆ (?:\[(?:\\.|[^\]])*\]\(<[^>]+>\)|and \d+ more on (?:Jira|Trello)))*/)?.[0] ?? '';
-  const files = [...rows.matchAll(/┆ (?:\[((?:\\.|[^\]])*)\]\(<([^>]+)>\)|(and \d+ more on (?:Jira|Trello)))/g)].map(row => row[3]
+  const rows = raw.match(rowsPattern)?.[0] ?? '';
+  const files = [...rows.matchAll(rowPattern)].map(row => row[3]
     ? {name: row[3], url: '', more: true} : {name: row[1].replace(/\\(.)/g, '$1'), url: row[2]});
   return {length: rows.length, files};
 }
@@ -80,10 +85,12 @@ const codeBlocks = (raw: string) => JSON.stringify(parseContent(raw).document.bl
 export const inFence = (raw: string, offset: number): boolean => codeBlocks(raw.slice(0, offset) + 'Q' + raw.slice(offset)) !== codeBlocks(raw);
 function markdownBlocks(raw: string, opts: FooterOptions): {start: number; lineStart: number; end: number; link: ParsedLink}[] {
   const blocks: {start: number; lineStart: number; end: number; link: ParsedLink}[] = [];
-  const pattern = new RegExp(String.raw`^┆Card is synchronized with this ${jiraLabelPattern}\(([^\s)]+)\)\r?$`, 'gm');
+  const pattern = new RegExp(String.raw`^┆Card is synchronized with this ${jiraLabelPattern}\(([^\s)]+)(${editorTitle})\)\r?$`, 'gm');
   for (const match of raw.matchAll(pattern)) {
     if (inFence(raw, match.index!)) continue;
     const link = parseUrl(match[1], opts);
+    // Only the engine's own footer is read with the editor's title; a legacy footer with one stays for the adoption readers.
+    if (match[2] && !link?.owned) continue;
     let end = match.index! + match[0].length;
     const rows = markdownRows(raw.slice(end)), files = rows.files;
     end += rows.length;
@@ -103,6 +110,11 @@ function ownedMarkdown(raw: string, opts: FooterOptions): {start: number; lineSt
   const last = raw.trimEnd().split(/\n\s*\n/).at(-1) ?? '';
   if (!owned && last.startsWith('┆') && hasOwnedHash(last, opts) && !inFence(raw, raw.lastIndexOf(last))) throw new FooterError('Owned Markdown footer is damaged');
   return owned;
+}
+/** The description with the editor's titles taken off the engine's own footer block; everything else exactly as read. */
+export function plainFooter(raw: string, opts: FooterOptions = {}): string {
+  const owned = markdownBlocks(raw, opts).find(block => block.link.owned);
+  return owned ? raw.slice(0, owned.lineStart) + raw.slice(owned.lineStart, owned.end).replace(/[ \t]+"\u200c"\)/g, ')') + raw.slice(owned.end) : raw;
 }
 export function parseMarkdown(raw: string, opts: FooterOptions = {}): ParsedLink[] { try { return markdownBlocks(raw, opts).map(block => block.link); } catch (error) { if (!(error instanceof FooterError)) throw error; return []; } }
 

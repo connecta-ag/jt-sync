@@ -57,6 +57,38 @@ const textNode = (node: AdfNode, link: boolean) => node.type === 'text' && typeo
 /** A known extra row of the legacy footer: "┆Name: value" (for example a board field Unito shows). */
 export const legacyRow = /^┆ ?[^:\n]+: \S[^\n]*$/;
 
+/** A Trello attachment download address: the link target of a file in Unito's attachment row. */
+export const trelloAttachment = /^https:\/\/trello\.com\/1\/cards\/[0-9a-f]{24}\/attachments\/[0-9a-f]{24}\/download\/\S+$/;
+/** An image a card shows inline: the attachment itself, or the preview Trello inserts for a pasted or dropped picture. */
+export const trelloImage = /^https:\/\/trello\.com\/1\/cards\/[0-9a-f]{24}\/attachments\/[0-9a-f]{24}\/(?:previews\/[0-9a-f]{24}\/)?download\/\S+$/;
+const hrefOf = (node: AdfNode): unknown => node.marks?.find(mark => mark.type === 'link')?.attrs?.href;
+const entities: Record<string, string> = {amp: '&', lt: '<', gt: '>', quot: '"', apos: "'"};
+/** Unito writes a name with HTML entities ("https:&#x2F;&#x2F;…"); decoded once, never twice. */
+const decoded = (text: string) => text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(amp|lt|gt|quot|apos));/gi, (whole, hex, dec, name) => {
+  if (name) return entities[name.toLowerCase()];
+  const code = hex ? parseInt(hex, 16) : Number(dec);
+  return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+});
+/** A link the card carries as an attachment: Trello names it by its own address, and Unito shows that name. */
+const namedByItsAddress = (text: string, href: string) => {
+  if (!/^https?:\/\/\S+$/.test(href)) return false;
+  const name = decoded(text).trim();
+  if (name === href) return true;
+  try { return new URL(name).href === new URL(href).href; } catch { return false; }
+};
+/**
+ * Unito's attachment row: "┆Attachments: " and one link per attachment of the card, separated by " | ". Known only when
+ * every link is a Trello attachment address (a file) or a web address shown by that same address (a link attachment)
+ * and nothing else stands in the row: the engine's own footer lists the card's files and links again (attachments.ts),
+ * so replacing the row loses nothing. A link with any other text may be a person's, and keeps the row unknown.
+ */
+export function legacyAttachmentRow(row: AdfNode[]): boolean {
+  if (!row.length || !row.every(child => textNode(child, true))) return false;
+  const links = row.filter(child => hrefOf(child) !== undefined);
+  if (!links.length || !links.every(child => { const href = hrefOf(child), text = child.text ?? ''; return typeof href === 'string' && !!text.trim() && (trelloAttachment.test(href) || namedByItsAddress(text, href)); })) return false;
+  return /^┆ ?Attachments: \0(?: \| \0)*$/.test(row.map(child => hrefOf(child) !== undefined ? '\0' : child.text).join(''));
+}
+
 /** The legacy Jira footer paragraph: the marker line with its one link, then only known rows. Any other node, mark, attribute or text: not ours. */
 export function legacyIssueFooter(node: AdfNode | undefined): string | undefined {
   if (!node || node.type !== 'paragraph' || !keysIn(node, ['type', 'content', 'attrs']) || !keysIn(node.attrs as object | undefined, ['localId'])) return 'The issue footer is not a plain paragraph';
@@ -71,6 +103,7 @@ export function legacyIssueFooter(node: AdfNode | undefined): string | undefined
   const linked = first.filter(child => child.marks?.some(mark => mark.type === 'link'));
   if (linked.length !== 1 || linked[0].text !== 'Trello card') return 'The issue footer line does not hold exactly its one link';
   for (const row of rows) {
+    if (legacyAttachmentRow(row)) continue;
     if (!row.length || !row.every(child => textNode(child, false)) || !legacyRow.test(row.map(child => child.text).join(''))) return 'The issue footer holds a row that is not a known footer row';
   }
 }

@@ -70,8 +70,13 @@ test('Adoption: a link on one side only names the side and whether the title pre
   assert.equal(classOf(cards, short(3)), 'noLink');
 });
 
-test('Adoption: two records linking the same counterpart are ambiguous and never paired, even where one link is mutual', () => {
-  const data = input([card(4, cardFooter('ACME-4')), card(5, cardFooter('ACME-4'))], [issue(4, doc('x', short(4)))]);
+test('Adoption: two cards linking one issue are ambiguous and never paired, unless the issue and one of them name each other', () => {
+  // The issue's own link decides: it names card 4, card 4 names it, and card 5's link is a claim from one side only.
+  const decided = classify(input([card(4, cardFooter('ACME-4')), card(5, cardFooter('ACME-4'))], [issue(4, doc('x', short(4)))]));
+  assert.deepEqual(decided.pairs.map(pair => [pair.card.shortLink, pair.issue.key, pair.kind]), [[short(4), 'ACME-4', 'mutual']]);
+  assert.equal(classOf(decided.cards, short(5)), 'oneSided');
+  assert.match(decided.cards[1].detail, /^only the card links: ACME-4 and card card0004 link each other/);
+  const data = input([card(4, cardFooter('ACME-4')), card(5, cardFooter('ACME-4'))], [issue(4, doc('x'))]);
   const {cards, issues, pairs} = classify(data);
   assert.equal(pairs.length, 0);
   assert.equal(classOf(cards, short(4)), 'ambiguous');
@@ -155,6 +160,20 @@ test('Adoption: the status proposal follows the pairs and statusValues compares 
   const result = comparePair(data, planConfig(data, status, [], []), pairs[0]);
   assert.equal(result.fields.find(field => field.field === 'status')!.state, 'equal');
   assert.equal(totals([result]).find(row => row.field === 'status')!.equal, 1);
+});
+
+test('Adoption: the plan counts a card image line and a Jira image block at the same place as equal', () => {
+  const image = `![image.webp](https://trello.com/1/cards/${'a'.repeat(24)}/attachments/${'b'.repeat(24)}/download/image.webp)`;
+  const media = {type: 'mediaSingle', attrs: {layout: 'center'}, content: [{type: 'media', attrs: {id: 'm', type: 'file', collection: 'c'}}]};
+  const withMedia = (n: number, text: string): Adf => ({type: 'doc', version: 1, content: [{type: 'paragraph', content: [{type: 'text', text}]}, media, issueFooter(short(n))]});
+  const data = input([card(17, `Body text\n\n${image}` + cardFooter('ACME-17')), card(18, `Body text\n\n${image}` + cardFooter('ACME-18'))], [issue(17, withMedia(17, 'Body text')), issue(18, withMedia(18, 'Other text'))]);
+  const {pairs} = classify(data);
+  const results = pairs.map(pair => comparePair(data, planConfig(data, proposeStatus(data, pairs), [], []), pair));
+  const state = (key: string) => results.find(r => r.issue === key)!.fields.find(field => field.field === 'description')!.state;
+  assert.equal(state('ACME-17'), 'equal');
+  assert.equal(state('ACME-18'), 'different');
+  assert.equal(results.find(r => r.issue === 'ACME-18')!.fields.find(field => field.field === 'description')!.note, undefined);
+  assert.equal(totals(results).find(row => row.field === 'description')!.equal, 1);
 });
 
 test('Adoption output never carries an e-mail address', () => {

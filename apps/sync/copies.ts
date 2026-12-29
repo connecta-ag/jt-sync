@@ -1,8 +1,8 @@
 import type { CycleContext } from './engine.ts';
 import type { JiraIssue } from './clients/jira.ts';
 import type { CardCreation, TrelloCard } from './clients/trello.ts';
-import { cardFooters, issueFooters, stable } from './adopt-footer.ts';
-import { adfAttachments, adfBody, appendAdf, appendMarkdown, canonicalUrl, FooterError, footerOptions, markdownAttachments, markdownBody, markerCount, parseAdf, parseMarkdown, type Adf, type AdfNode, type FooterOptions, type Link } from './footer.ts';
+import { cardFooters, foreignCardFooters, issueFooters, stable } from './adopt-footer.ts';
+import { adfAttachments, adfBody, appendAdf, appendMarkdown, canonicalUrl, FooterError, footerOptions, markdownAttachments, markdownBody, markerCount, parseAdf, parseMarkdown, plainFooter, type Adf, type AdfNode, type FooterOptions, type Link } from './footer.ts';
 import { GateRefusal } from './gate.ts';
 import { ProviderError } from './http.ts';
 import { cardCreation } from './pair-records.ts';
@@ -82,7 +82,9 @@ export function inheritedFooter(provider: Provider, recordId: string, descriptio
   try {
     if (provider === 'trello') {
       // The block the engine writes (divider, link line, rows) must end the description exactly, after a blank line.
-      const block = appendMarkdown('', own, markdownAttachments(raw, fo), fo).replace(/\s+$/, ''), text = raw.replace(/\s+$/, '');
+      // A footer the original got back from Trello's editor (titles on its links) is still that block.
+      const plain = plainFooter(raw, fo);
+      const block = appendMarkdown('', own, markdownAttachments(plain, fo), fo).replace(/\s+$/, ''), text = plain.replace(/\s+$/, '');
       const above = text.slice(0, text.length - block.length);
       if (!text.endsWith(block) || above && !/\n[ \t]*\n$/.test(above)) return hold(shapeReason);
       const body = above.replace(/\s+$/, '');
@@ -105,10 +107,16 @@ export function copyTitle(name: string, issueKey: string, pair: Pair, creation: 
   return title === name ? undefined : title;
 }
 
-/** Any engine footer evidence: a parsed engine link or the ownership marker anywhere in the description. */
+/**
+ * Any footer evidence: the ownership marker anywhere in the description, a link the engine's parser reads, or a footer
+ * line only the adoption's tolerant reader reads (a Unito card footer whose link carries a title or that starts with a
+ * space). Without the last, a copy of a card that still waits for its adoption would pass as an ordinary new card.
+ */
 export const evidence = (provider: Provider, record: TrelloCard | JiraIssue, opts: FooterOptions = {}) => {
   const raw = typeof descriptionOf(record) === 'string' ? descriptionOf(record) as string : JSON.stringify(descriptionOf(record) ?? null);
-  return markerCount(raw, opts) > 0 || (provider === 'trello' ? parseMarkdown(raw, opts) : parseAdf(descriptionOf(record) as Adf | null, opts)).length > 0;
+  if (markerCount(raw, opts) > 0) return true;
+  return provider === 'trello' ? parseMarkdown(raw, opts).length > 0 || cardFooters(raw, opts).length > 0 || foreignCardFooters(raw, opts).length > 0
+    : parseAdf(descriptionOf(record) as Adf | null, opts).length > 0 || issueFooters(descriptionOf(record) as Adf | null, opts).length > 0;
 };
 const isIssue = (record: TrelloCard | JiraIssue): record is JiraIssue => typeof (record as JiraIssue).key === 'string' && typeof record.fields === 'object';
 const descriptionOf = (record: TrelloCard | JiraIssue) => isIssue(record) ? record.fields.description : record.desc;

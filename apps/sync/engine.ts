@@ -4,6 +4,7 @@ import type { SyncConfig } from './config.ts';
 import type { JiraIssue } from './clients/jira.ts';
 import type { TrelloCard } from './clients/trello.ts';
 import { requireClients, type Runtime } from './runtime.ts';
+import { settleAll } from './http.ts';
 import { Store, type Pair, type WriteRow } from './store.ts';
 import { pairingHandler } from './pairing.ts';
 import { titleHandler } from './fields/title.ts';
@@ -20,10 +21,14 @@ export interface CycleContext {
   config: SyncConfig; store: Store; runtime: Runtime; pairs: Pair[];
   cards: TrelloCard[]; issues: JiraIssue[]; signal?: AbortSignal;
   cardMap: Map<string, TrelloCard>; issueMap: Map<string, JiraIssue>;
+  /** Owner rule writes this cycle for pairs it has never seen (fields/people.ts ownerBackfillPerCycle). */
+  ownerBackfills?: number;
+  /** First alignment writes of mapped custom fields this cycle (fields/custom-fields.ts customStartPerCycle). */
+  customStarts?: number;
 }
 export interface FieldHandler { readonly field: string; run(context: CycleContext): Promise<void> }
 export interface CycleState { id: string; startedAt: string; finishedAt?: string; status: 'running' | 'complete' | 'failed' }
-export interface RunOptions { log?: (line: string) => void; heartbeatMs?: number; now?: () => number }
+export interface RunOptions { log?: (line: string) => void; heartbeatMs?: number; now?: () => number; onCycle?: (completedCycles: number) => void }
 
 const holdKeys = (store: Store) => new Set((store.heldFields() as {provider?: string; record_id?: string; pair_id?: number; field: string}[])
   .map(row => row.pair_id !== undefined ? `pair:${row.pair_id}:${row.field}` : `${row.provider}:${row.record_id}:${row.field}`));
@@ -51,10 +56,15 @@ export function cycleLine(writes: Pick<WriteRow, 'field' | 'outcome'>[], holdsBe
 
 export class Engine {
   private cycling = false;
+  private sleepAbort?: AbortController;
   private readonly handlers: FieldHandler[] = [];
   constructor(private readonly config: SyncConfig, private readonly store: Store, private readonly runtime: Runtime, options: {sync?: boolean} = {}) {
     if (options.sync !== false) for (const handler of [pairingHandler, archiveHandler, titleHandler, descriptionHandler, statusHandler, peopleHandler, labelsHandler, dueHandler, attachmentsHandler, commentsHandler, customFieldsHandler]) this.register(handler);
   }
+  /** Interrupts an inter-cycle poll sleep so the next cycle starts immediately. */
+  wake(): void { this.sleepAbort?.abort(); }
+  /** True while a cycle is actively executing. */
+  get isCycling(): boolean { return this.cycling; }
   register(handler: FieldHandler): void {
     if (this.handlers.some(existing => existing.field === handler.field)) throw new Error('Field handler already registered');
     this.handlers.push(handler);
@@ -71,10 +81,14 @@ export class Engine {
       await this.runtime.gate.beginCycle(cycle.id);
       const {jira, trello} = requireClients(this.runtime);
       signal?.throwIfAborted();
-      const cards = await trello.cards();
-      const issues = await jira.issues(this.store.cursor<string>(this.config.flow, 'jiraUpdatedSince'));
       const stored = this.store.pairs(this.config.flow), active = stored.filter(pair => !this.store.suspension(pair.id));
-      const paired = this.handlers.length && active.length ? await jira.issuesById(active.map(pair => pair.issue_id)) : [];
+      const jiraUpdatedSince = this.store.cursor<string>(this.config.flow, 'jiraUpdatedSince');
+      const activeIssueIds = this.handlers.length && active.length ? active.map(pair => pair.issue_id) : [];
+      const [cards, issues, paired] = await settleAll([
+        trello.cards(),
+        jira.issues(jiraUpdatedSince),
+        activeIssueIds.length ? jira.issuesById(activeIssueIds) : Promise.resolve([])
+      ]);
       // A stored pair's record outside the configured board or project reaches loadPair, which holds that pair; it is never a new origin.
       // Any other record outside the configured board or project, or a paired search answer that was not requested, still stops the cycle.
       const requested = new Set(active.map(pair => pair.issue_id)), pairedIssues = new Set(stored.map(pair => pair.issue_id)), pairedCards = new Set(stored.map(pair => pair.card_id));
@@ -87,7 +101,7 @@ export class Engine {
         else { this.store.clearHold('jira', issue.id, '*'); eligible.push(issue); }
       }
       const context: CycleContext = {config: this.config, store: this.store, runtime: this.runtime, pairs: this.store.pairs(this.config.flow), cards, issues: eligible, signal,
-        cardMap: new Map(cards.map(card => [card.id, card])), issueMap: new Map(paired.map(issue => [issue.id, issue]))};
+        cardMap: new Map(cards.map(card => [card.id, card])), issueMap: new Map(paired.map(issue => [issue.id, issue])), ownerBackfills: 0, customStarts: 0};
       for (const handler of this.handlers) { signal?.throwIfAborted(); await handler.run(context); }
       this.store.setCursor(this.config.flow, 'jiraUpdatedSince', cycle.startedAt);
       this.store.setCursor(this.config.flow, 'completedCycles', (this.store.cursor<number>(this.config.flow, 'completedCycles') ?? 0) + 1);
@@ -125,8 +139,15 @@ export class Engine {
             log(`heartbeat: cycles ${this.store.cursor<number>(flow, 'completedCycles') ?? 0}, pairs ${this.store.pairs(flow).length}, last cycle ${this.store.cursor<CycleState>(flow, 'lastCycle')?.status ?? 'none'}, holds ${holds.size}, ${pause ? 'paused' : 'not paused'}, requests today ${counters || 'none'}`);
           }
         }
-        try { await delay(Math.max(0, this.config.pollIntervalMs - (Date.now() - started)), undefined, {signal}); }
-        catch { if (!signal.aborted) throw new Error('Engine polling wait failed'); }
+        options.onCycle?.(this.store.cursor<number>(flow, 'completedCycles') ?? 0);
+        const waitMs = Math.max(0, this.config.pollIntervalMs - (Date.now() - started));
+        if (waitMs > 0) {
+          const sleepAbort = new AbortController();
+          this.sleepAbort = sleepAbort;
+          try { await delay(waitMs, undefined, {signal: AbortSignal.any([signal, sleepAbort.signal])}); }
+          catch { if (!signal.aborted && !sleepAbort.signal.aborted) throw new Error('Engine polling wait failed'); }
+          finally { if (this.sleepAbort === sleepAbort) this.sleepAbort = undefined; }
+        }
       }
     } finally { this.store.releaseLock(); }
   }

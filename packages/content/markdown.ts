@@ -1,5 +1,5 @@
 import type { RawFieldValue } from './field-values.ts';
-import { document,inline,safeUrl,type Inline,type Block,type Document,type Conversion,type Loss } from './canonical.ts';
+import { document,inline,linkUrl,type Inline,type Block,type Document,type Conversion,type Loss } from './canonical.ts';
 
 const whitespace=(char:string|undefined)=>char===undefined||/\s/u.test(char);
 const punctuation=(char:string|undefined)=>char!==undefined&&(/\p{P}/u.test(char)||char>' '&&char<='~'&&!/[A-Za-z0-9]/.test(char));
@@ -61,7 +61,7 @@ export function parseMarkdown(raw:RawFieldValue):Conversion {
    if(text[i]==='\\'&&i+1<text.length&&/[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~\n]/.test(text[i+1])){plain+=text[i+1];i+=2;continue;}
    const entity=entityAt(text,i);if(entity){if(entity.unsupported)loss.push({location:loc(i),node:'entity',reason:'Unsupported named entity retained literally',raw:entity.raw});plain+=entity.text;i+=entity.raw.length;continue;}
    const code=codeAt(text,i);if(code){flush();out.push({text:code.text,marks:['code']});i+=code.raw.length;continue;}
-   const link=linkAt(text,i);if(text[i]==='['&&!link&&/^\[[^\]\n]*\](?:\(|\[)/.test(text.slice(i)))loss.push({location:loc(i),node:'link',reason:'Unsupported titled or reference link requires a readable projection',raw:text.slice(i)});if(link){if(link.nested)loss.push({location:loc(i),node:'link',reason:'Nested brackets in link labels require a readable projection',raw:link.raw});flush();const href=safeUrl(link.href);if(!href)loss.push({location:loc(i),node:'link',reason:'Unsafe link rendered as text',raw:link.raw});out.push(...spans(link.label,loc(i),depth+1).map(s=>({...s,...(href?{href}:{})})));i+=link.raw.length;continue;}
+   const link=linkAt(text,i);if(text[i]==='['&&!link&&/^\[[^\]\n]*\](?:\(|\[)/.test(text.slice(i)))loss.push({location:loc(i),node:'link',reason:'Unsupported titled or reference link requires a readable projection',raw:text.slice(i)});if(link){if(link.nested)loss.push({location:loc(i),node:'link',reason:'Nested brackets in link labels require a readable projection',raw:link.raw});flush();const href=linkUrl(link.href);if(!href)loss.push({location:loc(i),node:'link',reason:'Unsafe link rendered as text',raw:link.raw});out.push(...spans(link.label,loc(i),depth+1).map(s=>({...s,...(href?{href}:{})})));i+=link.raw.length;continue;}
    // Bare URLs stay literal; delimiter-like characters in paths cannot become emphasis.
    const bare=text.slice(i).match(/^https?:\/\/(?:\\[\s\S]|[^\s<>\\])+/);if(bare){plain+=literal(bare[0]);i+=bare[0].length;continue;}
    const run=text.slice(i).match(/^(\*+|_+)/)?.[0];

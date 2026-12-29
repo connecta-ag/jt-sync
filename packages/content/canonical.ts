@@ -9,6 +9,9 @@ export const contentVersion=1;
 export const fingerprint=(value:unknown)=>createHash('sha256').update(canonicalJson(value)).digest('hex');
 export const canonicalContent=(document:Document)=>canonicalJson(document);
 export function safeUrl(value:unknown):string|null { if(typeof value!=='string'||/[\u0000-\u0020\u007f]/.test(value))return null;try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password?u.href:null;}catch{return null;} }
+/** An e-mail link to exactly one conservative address: no query, no second recipient, no encoding. Only link marks and Markdown links use it. */
+export function safeMailto(value:unknown):string|null { if(typeof value!=='string'||value.length>261||!value.startsWith('mailto:'))return null;const address=value.slice(7);return address.length<=254&&/^[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/.test(address)&&address.split('@')[0].length<=64?value:null; }
+export const linkUrl=(value:unknown):string|null=>safeUrl(value)??safeMailto(value);
 export function inline(content:Inline[]):Inline[] {
  const result:Inline[]=[];
  const append=(item:Inline)=>{if(!item.text)return;const next={...item,marks:[...new Set(item.marks)].sort()},last=result.at(-1);if(last&&canonicalJson({...last,text:''})===canonicalJson({...next,text:''}))last.text+=next.text;else result.push(next);};

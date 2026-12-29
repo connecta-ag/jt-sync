@@ -1,5 +1,5 @@
 import { assertRawFieldValue, immutableJson, type RawFieldValue, type RawObject } from './field-values.ts';
-import { document,inline,readable,safeUrl,canonicalContent,type Block,type Inline,type Conversion,type Document,type Loss } from './canonical.ts';
+import { document,inline,readable,linkUrl,canonicalContent,type Block,type Inline,type Conversion,type Document,type Loss } from './canonical.ts';
 import { parseMarkdown,toMarkdown } from './markdown.ts';
 export function parseAdf(raw:RawFieldValue):Conversion {
  assertRawFieldValue(raw);const loss:Loss[]=[];
@@ -13,7 +13,7 @@ export function parseAdf(raw:RawFieldValue):Conversion {
   if(v.marks!==undefined){if(!Array.isArray(v.marks))report(v.marks,`${p}.marks`,'Invalid marks');else for(const [j,m] of v.marks.entries()){
    if(!m||typeof m!=='object'||Array.isArray(m)){report(m,`${p}.marks[${j}]`,'Invalid mark');continue;}
    if(['strong','em','code'].includes(String(m.type))){keys(m,['type'],`${p}.marks[${j}]`);result.marks.push(m.type as 'strong'|'em'|'code');}
-   else if(m.type==='link'&&m.attrs&&typeof m.attrs==='object'&&!Array.isArray(m.attrs)&&safeUrl(m.attrs.href)){keys(m,['type','attrs'],`${p}.marks[${j}]`);keys(m.attrs,['href'],`${p}.marks[${j}].attrs`);result.href=safeUrl(m.attrs.href)!;}
+   else if(m.type==='link'&&m.attrs&&typeof m.attrs==='object'&&!Array.isArray(m.attrs)&&linkUrl(m.attrs.href)){keys(m,['type','attrs'],`${p}.marks[${j}]`);keys(m.attrs,['href'],`${p}.marks[${j}].attrs`);result.href=linkUrl(m.attrs.href)!;}
    else report(m,`${p}.marks[${j}]`,'Unsupported or unsafe mark omitted');
   }}return [result];
  }));}

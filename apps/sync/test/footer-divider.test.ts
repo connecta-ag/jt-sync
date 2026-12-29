@@ -132,3 +132,24 @@ test('Title normalisation leaves code escaped links authored titles and balanced
   const authored = issueBody(doc({type: 'paragraph', content: [{type: 'text', text: 'API', marks: [{type: 'link', attrs: {href: url, title: 'A real title'}}]}]}));
   assert.ok(authored.loss.length);
 });
+
+// When a person saves a card description in Trello's editor, it adds a zero-width title to the footer link;
+// the engine must keep recognising it as its own footer instead of holding it as damaged.
+test('The footer link with the title Trello\'s editor adds stays the engine\'s footer; another title does not', () => {
+  const files = [{name: 'a [b].pdf', url: 'https://example.atlassian.net/rest/api/3/attachment/content/1'}];
+  for (const own of [appendMarkdown('Danke+Grüße', issue), appendMarkdown('Danke+Grüße', issue, files)]) {
+    const saved = own.replace(/(\]\([^)\n]+?)\)/g, '$1 "\u200c")').replace('Danke+Grüße', 'Danke+Grüße (edited)');
+    assert.notEqual(saved, own.replace('Danke+Grüße', 'Danke+Grüße (edited)'), 'the title is in the fixture');
+    assert.deepEqual(parseMarkdown(saved), [{provider: 'jira', id: '123', url: issue.url, owned: true}]);
+    assert.equal(markdownBody(saved).trim(), 'Danke+Grüße (edited)');
+    assert.deepEqual(cardBody(saved).blocks, cardBody('Danke+Grüße (edited)').blocks);
+    // The engine's next footer write is its own form again, body untouched.
+    assert.equal(appendMarkdown(saved, issue, own === saved ? [] : undefined), own.replace('Danke+Grüße', 'Danke+Grüße (edited)'));
+  }
+  const own = appendMarkdown('body', issue);
+  for (const title of ['"Jira"', '"\u200b"', "'\u200c'"]) {
+    const changed = own.replace(/\)\n$/, ` ${title})\n`);
+    assert.deepEqual(parseMarkdown(changed), [], title);
+    assert.throws(() => markdownBody(changed), /Owned Markdown footer is damaged/, title);
+  }
+});

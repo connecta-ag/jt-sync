@@ -22,6 +22,7 @@ export function setup(t: any) {
   let next = 100;
   const boardLabels=[{id:'aaaaaaaaaaaaaaaaaaaaaaab',idBoard:'000000000000000000000001',name:'Label A',color:null}];
   const rejectCreates=new Set<string>();
+  const quietWrites: string[] = []; // Paths of writes sent with notifyUsers=false.
   let beforeGet: ((u: URL) => void) | undefined, transformDescription: ((v: any) => any) | undefined;
   let dropCreateResponse = false, dropCleanupResponse = false;
   const clock = {skewMs: 0};
@@ -34,6 +35,7 @@ export function setup(t: any) {
   async function answer(input: any, init: any): Promise<Response> {
     const u = new URL(String(input)), route = u.pathname, method = init?.method ?? 'GET';
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (method !== 'GET' && u.searchParams.get('notifyUsers') === 'false') quietWrites.push(route);
     if (method === 'GET') {
       beforeGet?.(u);
       if (route === '/rest/api/3/myself') return json({accountId:'engine'});
@@ -114,7 +116,7 @@ export function setup(t: any) {
   const context = () => ({config:f.config,store:f.store,runtime,pairs:f.store.pairs(f.config.flow),cards:[...cards.values()].filter(c=>!hiddenCards.has(c.id)).map(x=>structuredClone(x)),issues:[...issues.values()].filter(i=>!hiddenIssues.has(i.id)).map(x=>structuredClone(x)),cardMap:new Map(),issueMap:new Map()});
   async function cycle(handlers=[pairingHandler]) {const e=new Engine(f.config,f.store,runtime,{sync:false}); for(const h of handlers)e.register(h);await e.cycle();}
   const writes = () => f.writes();
-  return {clock,f,cards,issues,boardLabels,rejectCreates,hiddenIssues,hiddenCards,hiddenDiscoveryIssues,errors,writeErrors,runtime,card,issue,seed,cl,jl,original,context,cycle,writes,
+  return {clock,f,cards,issues,boardLabels,rejectCreates,hiddenIssues,hiddenCards,hiddenDiscoveryIssues,errors,writeErrors,quietWrites,runtime,card,issue,seed,cl,jl,original,context,cycle,writes,
     beforeGet:(fn:any)=>beforeGet=fn,transform:(fn:any)=>transformDescription=fn,loseCreate:()=>dropCreateResponse=true,loseCleanup:()=>dropCleanupResponse=true};
 }
 

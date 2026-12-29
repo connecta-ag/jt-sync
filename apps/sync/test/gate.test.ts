@@ -341,3 +341,21 @@ test('Counterpart transport is always reserved before scope() so no rate wait ca
   await gate.execute({provider: 'trello', action: 'name', cardId: 'short-alias', value: 'updated'}, {expected: 'old'});
   assert.ok(events.indexOf('jira-wait') !== -1 && events.indexOf('jira-wait') < events.indexOf('trello-GET'), `Expected jira-wait before trello-GET, got ${events.join(', ')}`);
 });
+
+test('Quiet Jira footer-only updates send notifyUsers=false, normal Jira description edits do not', async t => {
+  const routes: string[] = [];
+  const f = fixture(t, async (input, init) => {
+    const url = String(input);
+    if (init?.method === 'PUT') { routes.push(url); return new Response(null, {status: 204}); }
+    return new URL(url).pathname.startsWith('/rest/')
+      ? json({id: issueId, key: 'DEMO-1', fields: {project: {id: '20001'}, security: null, description: null}})
+      : json({id: cardId, idBoard: '000000000000000000000001', closed: false, desc: ''});
+  });
+  const pair = f.store.addPair(f.config.flow, cardId, issueId);
+  const footerLink = {provider: 'trello' as const, id: cardId, url: 'https://trello.com/c/Card0001'};
+  await f.gate.execute({provider: 'jira', action: 'description', issueId, value: {type: 'doc', version: 1, content: []}}, {pair: pair.id, expected: null, footerLink, quiet: true});
+  await f.gate.execute({provider: 'jira', action: 'description', issueId, value: {type: 'doc', version: 1, content: []}}, {pair: pair.id, expected: null, quiet: true});
+  assert.equal(routes.length, 2);
+  assert.ok(routes[0]!.endsWith(`/rest/api/3/issue/${issueId}?notifyUsers=false`), routes[0]);
+  assert.ok(routes[1]!.endsWith(`/rest/api/3/issue/${issueId}`), routes[1]);
+});

@@ -38,7 +38,7 @@ export type WriteOperation =
 // expected: the target value the caller planned against. archive: the one Done transition of an archived pair.
 // adoption: adopt-apply's footer replacement, logged as footer. The gate itself requires the pair to wait in its adoption
 // suspension and the new value to be the old body, unchanged, under the engine footer. quiet: notifyUsers=false, only with adoption,
-// a Jira custom field edit (first alignment of a newly mapped field), or a quiet assignment on a finished issue.
+// a Jira footer-only update (footerLink), a Jira custom field edit (first alignment of a newly mapped field), or a quiet assignment on a finished issue.
 export interface WriteContext { pair?: number; oldValue?: unknown; expected?: unknown; intent?: string; footerLink?: Link; archive?: boolean; commentIntent?: string; footerAttachments?: AttachmentLink[]; adoption?: boolean; quiet?: boolean }
 /** The suspension reason of an imported pair until adopt-apply has replaced both footers. */
 export const adoptionSuspension = 'Adoption in progress: footers not yet replaced';
@@ -307,7 +307,7 @@ export class WriteGate {
         if (op.action !== 'desc' && op.action !== 'description') throw new GateRefusal('An adoption write replaces a footer only');
         request.field = 'footer';
       }
-      if (context.quiet && op.provider === 'jira' && (context.adoption || op.action === 'custom-field')) request.route += '?notifyUsers=false';
+      if (context.quiet && op.provider === 'jira' && (context.adoption || context.footerLink || op.action === 'custom-field')) request.route += '?notifyUsers=false';
       // Only the issue edit route takes notifyUsers: a quiet assignment is sent as an edit of the assignee field.
       if (context.quiet && op.provider === 'jira' && op.action === 'assignee') {
         request.route = `/rest/api/3/issue/${id(op.issueId)}?notifyUsers=false`;

@@ -11,7 +11,8 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { validateConfig, type ApprovedFlow } from '../../sync/config.ts';
 import { Store } from '../../sync/store.ts';
-import type { DryRunSummary, Job, OnboardingSources, ProposeResponse } from '../server/api-types.ts';
+import type { DraftResponse, DryRunSummary, FlowDetail, Job, OnboardingSources, ProposeResponse } from '../server/api-types.ts';
+import { ADOPTION_SUSPENSION, ARCHIVED_SUSPENSION } from '../server/flows.ts';
 import { providerReader } from '../server/discovery.ts';
 import { createHandler, type UiOptions } from '../server/http.ts';
 import { DEFAULT_INSTANCE } from '../server/instance.ts';
@@ -88,7 +89,7 @@ test('GET /onboarding/sources: origin guard, credential sources without paths, b
   assert.equal(body.credentialSource, 'shared');
   assert.deepEqual(body.credentialSources, [{id: 'shared', label: 'Shared sync accounts'}], 'The seeded flows have no complete credential pairs');
   const board = (name: string) => body.boards.find(b => b.name === name);
-  assert.deepEqual(board(NEW_BOARD.name), {id: NEW_BOARD.id, shortLink: NEW_BOARD.shortLink, name: NEW_BOARD.name, url: `https://trello.com/b/${NEW_BOARD.shortLink}`, alreadySyncedBy: null});
+  assert.deepEqual(board(NEW_BOARD.name), {id: NEW_BOARD.id, shortLink: NEW_BOARD.shortLink, name: NEW_BOARD.name, url: `https://trello.com/b/${NEW_BOARD.shortLink}`, alreadySyncedBy: null, draft: false});
   assert.equal(board('Mobile App')!.alreadySyncedBy, 'mobile-app');
   assert.equal(board('Demo Board')!.alreadySyncedBy, 'demo');
   assert.ok(!board('Archived board'));
@@ -347,4 +348,92 @@ test('writeFakeAdoption returns the planSha256 the helper computes: the SHA-256 
     const sha = writeFakeAdoption(dir, {board: NEW_BOARD, project: NEW_PROJECT});
     assert.equal(sha, createHash('sha256').update(readFileSync(join(dir, 'adoption-plan.json'))).digest('hex'));
   } finally { rmSync(dir, {recursive: true, force: true}); }
+});
+
+test('GET /onboarding/draft/:flow: resumes a stopped, never-started draft with its saved mappings; marks draft on flows and sources', async t => {
+  const {get, post, fake, seeded, installDraft, finishJob, texts} = await start(t);
+  assert.equal((await get('/api/v1/onboarding/draft/nosuch')).status, 404);
+  const proposed = (await post('/api/v1/onboarding/propose', identity)).json as ProposeResponse;
+  const config = structuredClone(proposed.draft);
+  config.adoption = {rule: 'last-change-wins', archived: 'skip'};
+  config.pollIntervalMs = 60_000;
+  await post('/api/v1/onboarding/prepare-dry-run', {...identity, config: {...config, adoption: {...config.adoption, manualPairs: [{cardId: 'cdcdcdcdcdcdcdcdcdcd0005', issueKey: 'ACME-5'}]}}});
+  installDraft(fake.calls[0]!.request.configJson!);
+  finishJob(0);
+
+  const flows = (await get('/api/v1/flows')).json.flows as {flow: string; draft: boolean}[];
+  assert.equal(flows.find(f => f.flow === 'acme')!.draft, true);
+  assert.equal(flows.find(f => f.flow === 'demo')!.draft, false);
+  const sources = (await get('/api/v1/onboarding/sources', {'sec-fetch-site': 'same-origin'})).json as OnboardingSources;
+  assert.deepEqual(sources.boards.filter(b => b.alreadySyncedBy === 'acme' || b.alreadySyncedBy === 'mobile-app').map(b => [b.alreadySyncedBy, b.draft]), [['acme', true], ['mobile-app', false]]);
+  assert.deepEqual(sources.projects.filter(p => p.key === 'ACME').map(p => [p.alreadySyncedBy, p.draft]), [['acme', true]]);
+
+  const resumed = await get('/api/v1/onboarding/draft/acme');
+  assert.equal(resumed.status, 200, resumed.text);
+  const d = resumed.json as DraftResponse;
+  assert.deepEqual(d.identity, identity);
+  assert.deepEqual([d.config!.pollIntervalMs, d.config!.adoption, d.config!.status.lists.length], [60_000, {rule: 'last-change-wins', archived: 'skip'}, proposed.draft.status.lists.length]);
+  assert.deepEqual(d.manualPairs, [{cardId: 'cdcdcdcdcdcdcdcdcdcd0005', issueKey: 'ACME-5'}]);
+  assert.deepEqual([d.approvedBy, d.hasPlan], ['alice', true]);
+  assert.equal((await post('/api/v1/onboarding/propose', d.identity)).status, 200);
+  assert.equal((await post('/api/v1/onboarding/propose', {...d.identity, flowName: 'acme-2'})).json.error.code, 'board_synced');
+
+  const store = new Store(join(seeded.stateDir, 'acme.sqlite'));
+  store.setCursor('acme', 'completedCycles', 1);
+  store.close();
+  assert.equal((await get('/api/v1/onboarding/draft/acme')).json.error.code, 'not_a_draft');
+  assert.equal(((await get('/api/v1/flows')).json.flows as {flow: string; draft: boolean}[]).find(f => f.flow === 'acme')!.draft, false);
+  assert.equal(((await get('/api/v1/onboarding/sources', {'sec-fetch-site': 'same-origin'})).json as OnboardingSources).boards.find(b => b.alreadySyncedBy === 'acme')!.draft, false);
+  assert.deepEqual(leaks(texts), []);
+});
+
+test('POST /flows/:flow/complete-adoption: guards, refusals (no plan, never adopted, pauses), the job; adoptionWaiting and completeAdoption on detail', async t => {
+  const {post, get, fake, seeded, finishJob} = await start(t);
+  const route = '/api/v1/flows/ops/complete-adoption';
+  assert.equal((await post(route, {}, {'sec-fetch-site': 'cross-site'})).status, 403);
+  assert.equal((await post(route, {}, {'content-type': 'text/plain'})).status, 403);
+  assert.equal((await post('/api/v1/flows/nosuch/complete-adoption', {})).status, 404);
+  assert.equal((await post(route, {})).json.error.code, 'no_plan');
+  assert.equal(((await get('/api/v1/flows/ops')).json as FlowDetail).completeAdoption, false);
+  writeFakeAdoption(join(seeded.stateDir, 'adoption', 'ops'), {board: NEW_BOARD, project: NEW_PROJECT});
+  assert.equal((await post(route, {})).json.error.code, 'not_adopted');
+  assert.equal(((await get('/api/v1/flows/ops')).json as FlowDetail).adoptionWaiting, 0);
+
+  const store = new Store(join(seeded.stateDir, 'ops.sqlite'));
+  store.acquireLock();
+  store.importPair('ops', 'eeeeeeeeeeeeeeeeeeeeeee1', '30002', 'OPS-2', 'https://trello.com/c/Op2abcde/2', ADOPTION_SUSPENSION);
+  store.hold('trello', 'eeeeeeeeeeeeeeeeeeeeeee1', 'adoption', 'Adoption not complete');
+  store.hold('trello', 'eeeeeeeeeeeeeeeeeeeeeee2', 'adoption', 'the run stopped before this pair');
+  store.pause('*', 'Incident');
+  store.close();
+  assert.equal(((await get('/api/v1/flows/ops')).json as FlowDetail).adoptionWaiting, 2);
+  assert.equal(((await get('/api/v1/flows/ops')).json as FlowDetail).completeAdoption, false);
+  const pause = (scope: string, reason: string | null) => { const s = new Store(join(seeded.stateDir, 'ops.sqlite')); if (reason) s.pause(scope, reason); else s.resume(scope); s.close(); };
+  assert.equal((await post(route, {})).json.error.code, 'paused');
+  pause('*', null);
+  pause('ops', 'Operator pause');
+  const other = await post(route, {});
+  assert.equal(other.json.error.code, 'paused');
+  assert.match(other.json.error.message, /only a flow breaker pause is lifted/);
+  pause('ops', 'Loop breaker: pair 7, field title, ten writes in ten minutes');
+  assert.equal((await post(route, {})).json.error.code, 'paused');
+  assert.equal(fake.calls.length, 0);
+  pause('ops', 'Flow breaker: the limit of 40 writes per cycle was reached in 5 consecutive cycles');
+  assert.equal(((await get('/api/v1/flows/ops')).json as FlowDetail).completeAdoption, true);
+  const ok = await post(route, {extra: 'ignored'});
+  assert.equal(ok.status, 202, ok.text);
+  assert.deepEqual(fake.calls[0]!.request, {action: 'complete-adoption', flow: 'ops', operator: 'alice'});
+  assert.equal((await post(route, {})).status, 409);
+  finishJob(0);
+
+  // Also offered when an archived-at-adoption pair exists and nothing is waiting.
+  writeFakeAdoption(join(seeded.stateDir, 'adoption', 'demo'), {board: NEW_BOARD, project: NEW_PROJECT});
+  const demo = new Store(join(seeded.stateDir, 'demo.sqlite'));
+  demo.acquireLock();
+  demo.importPair('demo', 'eeeeeeeeeeeeeeeeeeeeeee3', '30003', 'DEMO-3', 'https://trello.com/c/Dm3abcde/3', ARCHIVED_SUSPENSION);
+  demo.close();
+  const detail = (await get('/api/v1/flows/demo')).json as FlowDetail;
+  assert.deepEqual([detail.adoptionWaiting, detail.completeAdoption], [0, true]);
+  assert.equal(detail.suspendedPairs.find(p => p.issueKey === 'DEMO-3')!.reactivateNote,
+    'To sync it again, reopen the card and use Complete adoption on this page; reactivate does not release it');
 });

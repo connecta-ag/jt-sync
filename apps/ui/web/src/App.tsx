@@ -1,10 +1,10 @@
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Bell, KeyRound, Moon, RefreshCw, Rows3, SlidersHorizontal, Sun } from 'lucide-react';
+import { AlertTriangle, Bell, KeyRound, LogOut, Moon, RefreshCw, Rows3, SlidersHorizontal, Sun } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import logoDark from '../../../../assets/brand/jt-sync/logo-dark.svg';
 import logo from '../../../../assets/brand/jt-sync/logo.svg';
 import { AlertsPage } from './AlertsPage.tsx';
-import { useFlows, useHealth, useInstance } from './api.ts';
+import { useFlows, useHealth, useInstance, useMe } from './api.ts';
 import { CredentialsPage } from './CredentialsPage.tsx';
 import { FlowDetailPage } from './FlowDetail.tsx';
 import { FlowSettingsPage } from './FlowSettings.tsx';
@@ -13,7 +13,7 @@ import { OnboardingWizard } from './OnboardingWizard.tsx';
 import { Overview } from './Overview.tsx';
 import { matchRoute, useLocation, type Route } from './router.ts';
 import { SetupPage } from './SetupPage.tsx';
-import { Badge, CONTAINER, cx, Empty, IconButton, InternalLink, segmentItem, segmentTrack, StatusDot, textLink } from './ui.tsx';
+import { Badge, CONTAINER, cx, Empty, IconButton, IconLink, InternalLink, segmentItem, segmentTrack, StatusDot, textLink } from './ui.tsx';
 
 function ThemeToggle() {
   const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'));
@@ -52,7 +52,7 @@ function Tabs({ route }: { route: Route }) {
 }
 
 function TopBar({ route }: { route: Route }) {
-  const flows = useFlows(), health = useHealth(), fetching = useIsFetching() > 0, client = useQueryClient(), now = useNow(1000);
+  const flows = useFlows(), health = useHealth(), me = useMe(), fetching = useIsFetching() > 0, client = useQueryClient(), now = useNow(1000);
   const list = flows.data?.flows ?? [];
   const limited = list.reduce((total, f) => total + f.requestsTodayUtc.jira.rateLimited + f.requestsTodayUtc.trello.rateLimited, 0);
   const updated = flows.dataUpdatedAt || null;
@@ -72,6 +72,8 @@ function TopBar({ route }: { route: Route }) {
           </span>
           <IconButton icon={RefreshCw} label="Refresh now" onClick={() => void client.invalidateQueries()} disabled={fetching} iconClassName={cx(fetching && 'animate-spin')} />
           <ThemeToggle />
+          {me.data?.operator && <span className="ml-1.5 hidden max-w-56 truncate border-l border-line pl-3 text-xs text-fg-muted xl:inline" title={`Signed in as ${me.data.operator}`}>{me.data.operator}</span>}
+          {me.data?.signOutUrl && <IconLink leave to={me.data.signOutUrl} icon={LogOut} label={me.data.operator ? `Sign out ${me.data.operator}` : 'Sign out'} />}
         </div>
       </div>
     </header>
@@ -79,19 +81,20 @@ function TopBar({ route }: { route: Route }) {
 }
 
 export function App() {
-  const { path } = useLocation();
+  const { path, search } = useLocation();
   const route = matchRoute(path);
+  const draft = route.name === 'new-flow' ? search.get('draft') : null;
   const flow = route.name === 'flow' || route.name === 'settings' ? route.flow : '';
   useEffect(() => {
-    document.title = route.name === 'new-flow' ? 'Add flow · JT Sync' : route.name === 'credentials' ? 'Credentials · JT Sync' : route.name === 'alerts' ? 'Alerts · JT Sync' : route.name === 'setup' ? 'Setup · JT Sync'
+    document.title = route.name === 'new-flow' ? (draft ? `Continue setup · ${draft} · JT Sync` : 'Add flow · JT Sync') : route.name === 'credentials' ? 'Credentials · JT Sync' : route.name === 'alerts' ? 'Alerts · JT Sync' : route.name === 'setup' ? 'Setup · JT Sync'
       : flow ? `${route.name === 'settings' ? 'Settings · ' : ''}${flow} · JT Sync` : 'JT Sync';
-  }, [route.name, flow]);
+  }, [route.name, flow, draft]);
   return (
     <div className="min-h-dvh">
       <TopBar route={route} />
       <main className={cx(CONTAINER, 'py-8')}>
         {route.name === 'overview' && <Overview />}
-        {route.name === 'new-flow' && <OnboardingWizard />}
+        {route.name === 'new-flow' && <OnboardingWizard key={draft ?? ''} draft={draft && /^[a-z0-9][a-z0-9-]{0,31}$/.test(draft) ? draft : null} />}
         {route.name === 'flow' && <FlowDetailPage key={route.flow} flow={route.flow} />}
         {route.name === 'settings' && <FlowSettingsPage key={route.flow} flow={route.flow} />}
         {route.name === 'credentials' && <CredentialsPage />}

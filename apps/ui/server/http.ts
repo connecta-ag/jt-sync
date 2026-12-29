@@ -8,17 +8,17 @@ import { extname, join, resolve, sep } from 'node:path';
 import { redactText } from '../../sync/redact.ts';
 import { version } from '../../sync/version.ts';
 import type { AlertService } from './alerts.ts';
-import type { ActivateRequest, HealthResponse, InstanceResponse, JobAccepted, JobAction, RuntimeMode } from './api-types.ts';
+import type { ActivateRequest, HealthResponse, InstanceResponse, JobAccepted, JobAction, MeResponse, RuntimeMode } from './api-types.ts';
 import { authenticateRequest, BASIC_REALM, type AuthConfig } from './auth.ts';
 import { checkVersion, configResponse, mergeConfig, readInstalled, validation } from './config-edit.ts';
-import { Conflict, pauseFlow, resumeFlow, setGlobalPause } from './control.ts';
+import { Conflict, pauseFlow, resumeFlow, setGlobalPause, signOutOf } from './control.ts';
 import { credentialChange, listCredentials, SHARED_TARGET, testCredentials, useSharedProviders } from './credentials.ts';
 import { CREDENTIAL_FILES, readCredentialFile, sharedCredentialDir } from './fingerprint.ts';
 import { credentialReader, DiscoveryError, discoveryKinds, type DiscoveryKind, type Fetch, type ReaderFactory } from './discovery.ts';
-import { approvedOf, BadRequest, discoverFlows, findFlow, flowDetail, flowPairs, flowWrites, instanceSite, listFlows, pairReactivation, resolveInstance, unitState, validFlowName, type FlowSource } from './flows.ts';
+import { adoptionState, approvedOf, BadRequest, discoverFlows, findFlow, flowDetail, flowPairs, flowWrites, instanceSite, isFlowBreaker, isRegisteredDraft, listFlows, pairReactivation, resolveInstance, unitState, validFlowName, type Discovered, type FlowSource } from './flows.ts';
 import { InstanceConfigError, loadInstanceConfig, validateInstanceConfig, writeInstanceConfig, type InstanceConfig, type InstanceLockedByEnv } from './instance.ts';
 import { JobConflict, MAX_ACTION_LINE, type ActionRequest, type JobStore } from './jobs.ts';
-import { adoptablePairCount, activationConfig, dryRunSummary, isOnboardingDraft, onboardingSources, planOf, prepareRequest, propose, stateUse } from './onboarding.ts';
+import { adoptablePairCount, activationConfig, draftResume, dryRunSummary, isOnboardingDraft, onboardingSources, planOf, prepareRequest, propose, stateUse } from './onboarding.ts';
 
 export interface UiOptions extends FlowSource {
   /** The built web app (index.html and assets/). */
@@ -138,6 +138,7 @@ async function mutate(req: IncomingMessage, res: ServerResponse, parts: string[]
   if (parts[0] !== 'flows' || !parts[1] || !validFlowName(parts[1])) return fail(req, res, 404, 'not_found', 'Unknown API route');
   const flow = parts[1];
   if (parts.length === 3 && parts[2] === 'remove') return removeFlow(req, res, flow, input, operator, options);
+  if (parts.length === 3 && parts[2] === 'complete-adoption') return completeAdoption(req, res, flow, operator, options);
   if (parts.length === 3 && (parts[2] === 'pause' || parts[2] === 'resume')) {
     const result = parts[2] === 'pause' ? pauseFlow(options, flow, input.reason, operator) : resumeFlow(options, flow);
     if (!result) return fail(req, res, 404, 'flow_not_found', 'No such flow');
@@ -206,6 +207,35 @@ const discoveryFailure = (req: IncomingMessage, res: ServerResponse, options: Ui
   throw error;
 };
 
+/**
+ * POST /api/v1/flows/:flow/complete-adoption: an adopted flow with its plan, not under the global pause or a pause
+ * other than the flow breaker's. The supervisor / root helper checks all of it again under its lock.
+ */
+function completeAdoption(req: IncomingMessage, res: ServerResponse, flow: string, operator: string | null, options: UiOptions): void {
+  const found = findFlow(options, flow);
+  if (!found) return fail(req, res, 404, 'flow_not_found', 'No such flow');
+  const refused = adoptionRefusal(found);
+  if (refused) return fail(req, res, 409, refused.code, refused.message);
+  return startJob(req, res, options, {action: 'complete-adoption', flow, operator});
+}
+/** The flow detail with whether Complete adoption would run now (an unreadable state: no). */
+function withAdoption<T extends {completeAdoption: boolean}>(options: UiOptions, flow: string, detail: T | undefined): T | undefined {
+  if (!detail) return detail;
+  const found = findFlow(options, flow);
+  try { detail.completeAdoption = !!found && !adoptionRefusal(found); } catch { detail.completeAdoption = false; }
+  return detail;
+}
+/** Why complete-adoption would be refused for this flow now; null when it would run (FlowDetail.completeAdoption). */
+function adoptionRefusal(found: Discovered): {code: string; message: string} | null {
+  if (!planOf(found)) return {code: 'no_plan', message: 'This flow has no adoption plan: it goes live through the onboarding wizard'};
+  const state = adoptionState(found);
+  if (!state || (!state.adopted && !state.waiting)) return {code: 'not_adopted', message: 'This flow was never adopted: it goes live through the onboarding wizard'};
+  if (state.globalPause) return {code: 'paused', message: 'The global pause is set: lift it with Resume all first'};
+  if (state.flowPause && !isFlowBreaker(state.flowPause))
+    return {code: 'paused', message: `The flow is paused (${state.flowPause}); only a flow breaker pause is lifted by Complete adoption. Check the cause and resume the flow first`};
+  return null;
+}
+
 /** VS4: POST /api/v1/flows/:flow/remove (typed name confirmation; stopped flows only). */
 async function removeFlow(req: IncomingMessage, res: ServerResponse, flow: string, input: Record<string, unknown>, operator: string | null, options: UiOptions): Promise<void> {
   if (input.confirmFlow !== flow) return fail(req, res, 400, 'confirmation_mismatch', `Type the flow name ${flow} to confirm the removal`);
@@ -214,6 +244,19 @@ async function removeFlow(req: IncomingMessage, res: ServerResponse, flow: strin
   const unit = await unitState(options, found.unit);
   if (unit.state === 'active' || unit.enabled) return fail(req, res, 409, 'flow_running', 'Stop the flow before removing it');
   return startJob(req, res, options, {action: 'remove-flow', flow, operator});
+}
+
+/**
+ * Why a flow is no draft the wizard may continue or discard: not registered by the wizard, it has run, or its unit
+ * runs or is enabled. Null for a stopped, never-started draft. The supervisor / root helper checks again under lock.
+ */
+async function draftRefusal(found: Discovered, options: UiOptions, registered = isRegisteredDraft(found)): Promise<{code: string; message: string} | null> {
+  if (!registered) return {code: 'not_a_draft', message: `Flow ${found.flow} is not a draft of the onboarding wizard`};
+  const use = stateUse(found);
+  if (use.started) return {code: 'not_a_draft', message: `Flow ${found.flow} has run (${use.cycles} completed cycles, ${use.pairs} pairs): remove it from its settings page instead`};
+  const unit = await unitState(options, found.unit);
+  if (unit.state === 'active' || unit.enabled) return {code: 'flow_running', message: 'The flow runs or is enabled'};
+  return null;
 }
 
 /** VS4 onboarding: GET sources and dry-run summaries, POST propose (reads only) and the three host jobs. */
@@ -231,6 +274,13 @@ async function onboarding(req: IncomingMessage, res: ServerResponse, parts: stri
       if (!found) return fail(req, res, 404, 'flow_not_found', 'No such flow');
       const summary = dryRunSummary(found);
       return summary ? json(req, res, 200, summary) : fail(req, res, 404, 'no_plan', 'No adoption plan for this flow yet: run the dry run');
+    }
+    if (parts.length === 3 && parts[1] === 'draft') {
+      const found = validFlowName(parts[2]!) ? findFlow(options, parts[2]!) : undefined;
+      if (!found) return fail(req, res, 404, 'flow_not_found', 'No such flow');
+      const refusal = await draftRefusal(found, options);
+      if (refusal) return fail(req, res, 409, refusal.code, refusal.message);
+      return json(req, res, 200, draftResume(options, found as Parameters<typeof draftResume>[1]));
     }
     return fail(req, res, 404, 'not_found', 'Unknown API route');
   }
@@ -282,13 +332,10 @@ async function onboarding(req: IncomingMessage, res: ServerResponse, parts: stri
     let registered = false;
     try { registered = approvedOf(options).some(entry => entry.flow === flow && 'approvedAt' in entry); } catch { /* refused below */ }
     if (!registered) return fail(req, res, 409, 'not_a_draft', `Flow ${flow} is not a draft of the onboarding wizard`);
+    // A draft whose directory an earlier failure removed has no flow left to check; the helper discards its rest.
     const found = findFlow(options, flow);
-    if (found) {
-      const use = stateUse(found);
-      if (use.cycles || use.pairs) return fail(req, res, 409, 'not_a_draft', `Flow ${flow} has run (${use.cycles} completed cycles, ${use.pairs} pairs): remove it from its settings page instead`);
-      const unit = await unitState(options, found.unit);
-      if (unit.state === 'active' || unit.enabled) return fail(req, res, 409, 'flow_running', 'The flow runs or is enabled');
-    }
+    const refusal = found ? await draftRefusal(found, options, true) : null;
+    if (refusal) return fail(req, res, 409, refusal.code, refusal.message);
     return startJob(req, res, options, {action: 'cancel-draft', flow, operator});
   }
   return fail(req, res, 404, 'not_found', 'Unknown API route');
@@ -435,6 +482,10 @@ async function updateInstance(req: IncomingMessage, res: ServerResponse, ctx: Re
 async function api(req: IncomingMessage, res: ServerResponse, url: URL, rawOptions: UiOptions, ctx: RequestContext): Promise<void> {
   const { options, operator, lockedByEnv } = ctx;
   const parts = url.pathname.slice('/api/v1/'.length).split('/');
+  if (parts.length === 1 && parts[0] === 'me' && (req.method === 'GET' || req.method === 'HEAD')) {
+    const me: MeResponse = {operator, signOutUrl: options.auth?.mode === 'proxy' ? signOutOf(req.headers['x-sign-out-url']) : null};
+    return json(req, res, 200, me);
+  }
   if (url.pathname === '/api/v1/instance') {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       const refusal = csrfRefusal(req, options);
@@ -497,7 +548,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL, rawOptio
   if (url.pathname === '/api/v1/flows') return json(req, res, 200, {now: new Date(options.now?.() ?? Date.now()).toISOString(), flows: await listFlows(options)});
   if (parts[0] === 'flows' && parts[1] && parts.length <= 3) {
     const flow = parts[1], view = parts[2];
-    const result = view === undefined ? await flowDetail(options, flow)
+    const result = view === undefined ? withAdoption(options, flow, await flowDetail(options, flow))
       : view === 'writes' ? flowWrites(options, flow, url.searchParams)
       : view === 'pairs' ? flowPairs(options, flow, url.searchParams) : null;
     if (result === null) return fail(req, res, 404, 'not_found', 'Unknown API route');

@@ -16,6 +16,14 @@ export function operatorOf(header: string | string[] | undefined): string | null
   const value = (Array.isArray(header) ? header[0] : header ?? '').replace(/[^A-Za-z0-9._@+-]/g, '').slice(0, 64);
   return value || null;
 }
+/**
+ * The sign-out address a reverse proxy names when a sign-in gate sits in front: a path of the gate on this origin,
+ * nothing else (the web app navigates to it).
+ */
+export function signOutOf(header: string | string[] | undefined): string | null {
+  const value = Array.isArray(header) ? header[0] ?? '' : header ?? '';
+  return /^\/oauth2\/sign_out(\?[A-Za-z0-9._~%&=+-]{1,400})?$/.test(value) ? value : null;
+}
 /** One line of at most 200 characters; " (by OPERATOR)" appended when the operator is known. */
 export function pauseReason(reason: unknown, operator: string | null, fallback: string): string {
   const text = typeof reason === 'string' ? reason.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200) : '';

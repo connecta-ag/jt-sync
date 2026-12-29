@@ -159,6 +159,9 @@ test('host-ui-action.sh refuses invalid flows, traversal, unknown actions and fi
     [{action: 'update-config', flow: 'demo', configJson: JSON.stringify({flow: '../demo'})}, 'configJson names another flow'],
     [{action: 'set-credentials', flow: 'shared', provider: 'jira', email: 'unit@example.invalid', apiToken: '$(id)'}, 'credential values must be one line'],
     [{action: 'reactivate', flow: 'demo', pairId: '1;id'}, 'pairId must be an integer'],
+    [{action: 'complete-adoption', flow: 'demo', rule: 'trello-leads'}, 'unknown field for complete-adoption'],
+    [{action: 'complete-adoption', flow: '../etc'}, 'invalid flow name'],
+    [{action: 'complete-adoption', flow: 'demo'}, `flow demo is not added (no ${f.root}/etc/jt-sync-engine/flows/demo)`],
     ['not json', 'request is not JSON'],
     ['', 'empty request'],
     // A valid request for a flow that is not installed: refused by the library, inside the fake root.
@@ -183,4 +186,42 @@ test('host-ui-action.sh refuses to run without root', async t => {
   assert.equal(code, 2);
   assert.match(JSON.parse(stdout.trim().split('\n').at(-1)).message, /^refused: run as root/);
   assert.equal(f.systemctl(), '');
+});
+
+test('host-ui-action.sh complete-adoption succeeds for an unpaused adopted flow (empty fourth state line under set -e)', async t => {
+  const f = fakeRoot(t);
+  const {DatabaseSync} = await import('node:sqlite');
+  const flowDir = join(f.root, 'etc/jt-sync-engine/flows/demo');
+  const adoptionDir = join(f.root, 'var/lib/jt-sync-engine/adoption/demo');
+  mkdirSync(flowDir, {recursive: true});
+  mkdirSync(adoptionDir, {recursive: true});
+  writeFileSync(join(flowDir, 'config.json'), '{"flow":"demo"}\n');
+  writeFileSync(join(adoptionDir, 'adoption-plan.json'), '{"counts":{"mutualPairs":1,"repairablePairs":0}}\n');
+  const db = new DatabaseSync(join(f.root, 'var/lib/jt-sync-engine/demo.sqlite'));
+  db.exec(`CREATE TABLE pairs (id INTEGER PRIMARY KEY, flow TEXT, card_id TEXT);
+    CREATE TABLE pair_evidence (pair_id INTEGER, established TEXT);
+    CREATE TABLE suspended_pairs (pair_id INTEGER, reason TEXT);
+    CREATE TABLE held_fields (provider TEXT, record_id TEXT, field TEXT);
+    CREATE TABLE flow_state (flow TEXT PRIMARY KEY, paused INTEGER, reason TEXT);
+    INSERT INTO pairs VALUES (1, 'demo', 'cccccccccccccccccccccccc');
+    INSERT INTO pair_evidence VALUES (1, 'adopted');`);
+  db.close();
+  // Patch the fake-root copy to run without real sudo/chown/systemd units while keeping ADOPTION_JS and complete_adoption intact.
+  const helperPath = join(f.current, 'host-ui-action.sh');
+  const libPath = join(f.current, 'host-lib.sh');
+  writeFileSync(libPath, readFileSync(libPath, 'utf8') + '\nowner_of() { printf "root:%s\\n" "$APP"; }\ncommand -v sha256sum >/dev/null 2>&1 || sha256sum() { shasum -a 256 "$@"; }\nas_user() { "$@"; }\nwith_host_lock() { :; }\nflow_running() { return 1; }\nadopt_flow() { say "stub adopt_flow $*"; }\n');
+  // 1. Unpaused adopted flow (empty fourth state line under set -e).
+  let {code, stdout} = await f.bash([helperPath], `${JSON.stringify({action: 'complete-adoption', flow: 'demo', operator: 'alice'})}\n`);
+  let lines = stdout.trim().split('\n').map(line => JSON.parse(line));
+  let done = lines.at(-1);
+  assert.equal(code, 0, stdout);
+  assert.equal(done.ok, true);
+  assert.match(done.message, /^adoption of flow demo completed \(plan [0-9a-f]{12}\)$/);
+  assert.ok(lines.some(l => l.type === 'log' && l.line === 'stub adopt_flow demo apply'));
+  // 2. Missing state file (also has empty fourth line) refuses cleanly as "was never adopted".
+  rmSync(join(f.root, 'var/lib/jt-sync-engine/demo.sqlite'));
+  ({code, stdout} = await f.bash([helperPath], `${JSON.stringify({action: 'complete-adoption', flow: 'demo', operator: 'alice'})}\n`));
+  done = stdout.trim().split('\n').map(line => JSON.parse(line)).at(-1);
+  assert.equal(code, 2, stdout);
+  assert.match(done.message, /was never adopted/);
 });

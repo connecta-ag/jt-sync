@@ -59,7 +59,8 @@ export function providerReader(credentials: ProviderCredentials, fetchFn: Fetch 
     const url = new URL(route, origin);
     if (!route.startsWith('/') || route.startsWith('//') || url.origin !== origin || !url.pathname.startsWith(prefixes[provider])) throw new DiscoveryError('discovery_refused', 'Invalid provider route');
     const headers: Record<string, string> = { Accept: 'application/json' };
-    if (provider === 'jira') headers.Authorization = `Basic ${Buffer.from(`${credentials.jira.email}:${credentials.jira.token}`).toString('base64')}`;
+    // English names whatever the account's language, as the engine reads them: the wizard matches statuses by name.
+    if (provider === 'jira') Object.assign(headers, { Authorization: `Basic ${Buffer.from(`${credentials.jira.email}:${credentials.jira.token}`).toString('base64')}`, 'Accept-Language': 'en', 'X-Force-Accept-Language': 'true' });
     else { url.searchParams.set('key', credentials.trello.key); url.searchParams.set('token', credentials.trello.token); }
     let response: Response;
     try {

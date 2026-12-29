@@ -16,7 +16,7 @@ import { redactText } from '../../sync/redact.ts';
 import type { ProviderName, ServiceState } from './api-types.ts';
 import { credentialValueOk, PROVIDERS } from './credentials.ts';
 import { CREDENTIAL_FILES, CREDENTIAL_NAMES, fingerprintOf, readCredentialFile } from './fingerprint.ts';
-import { discoverFlows, validFlowName, type UnitStates } from './flows.ts';
+import { adoptionState, discoverFlows, isFlowBreaker, validFlowName, type UnitStates } from './flows.ts';
 import type { ActionRequest, ActionTransport } from './jobs.ts';
 import { adoptablePairCount, sha256, stateUse } from './onboarding.ts';
 
@@ -402,6 +402,7 @@ export class Supervisor {
       case 'activate-flow': return this.activateFlow(r, operator, out);
       case 'cancel-draft': return this.cancelDraft(flow, out);
       case 'remove-flow': return this.removeFlow(flow, out);
+      case 'complete-adoption': return this.completeAdoption(flow, out);
       case 'set-credentials': return this.setCredentials(r, out);
       case 'use-shared-credentials': return this.useSharedCredentials(flow, r.providers, out);
       default: return refused('unknown action');
@@ -629,6 +630,60 @@ export class Supervisor {
     this.setEnabled(flow, true);
     if (!await this.startAndWait(flow, out)) throw new ActionFailure(4, `flow ${flow} adopted but its start FAILED (or no cycle completed); read the server log`);
     return `flow ${flow} live: plan ${sha.slice(0, 12)} applied, first cycle complete`;
+  }
+
+  private async completeAdoption(flow: string, out: Out): Promise<string> {
+    const file = this.requireConfig(flow);
+    const plan = join(this.adoptionDir(flow), 'adoption-plan.json');
+    noLink(join(this.options.stateDir, 'adoption'));
+    noLink(this.adoptionDir(flow));
+    noLink(plan);
+    if (!existsSync(plan)) refused(`flow ${flow} has no adoption plan; it goes live through the onboarding wizard`);
+    const sha = sha256(readFileSync(plan));
+    const stateFile = this.stateFile(flow);
+    noLink(stateFile);
+    let state: ReturnType<typeof adoptionState>;
+    try { state = adoptionState({flow, unit: '', config: {} as never, stateFile}); }
+    catch { return refused(`the state of flow ${flow} cannot be read`); }
+    if (!state || (!state.adopted && !state.waiting)) return refused(`flow ${flow} was never adopted (no adopted pair, none waiting); it goes live through the onboarding wizard`);
+    if (state.globalPause) refused('the global pause is set; lift it with Resume all first (complete-adoption lifts only the flow breaker\'s own pause)');
+    const breaker = isFlowBreaker(state.flowPause);
+    if (state.flowPause && !breaker) {
+      refused(`flow ${flow} is paused (${state.flowPause}); only a flow breaker pause is lifted here: check the cause, resume the flow, then complete the adoption`);
+    }
+    out(`adoption plan ${sha.slice(0, 12)}: ${state.adopted} pairs adopted, ${state.waiting} waiting`);
+    const was = this.running(flow) || this.enabled.has(flow);
+    if (was) {
+      out(`flow ${flow} runs: stopping it for the adoption`);
+      await this.halt(flow);
+    } else out(`flow ${flow} is not running; it stays stopped after the adoption`);
+    let code = 0, text = `adoption of flow ${flow} completed (plan ${sha.slice(0, 12)})`;
+    try {
+      if (breaker) {
+        out(`lifting the flow breaker pause: ${state.flowPause}`);
+        if (await this.engineCommand(['resume', '--config', file, '--flow', flow], out) !== 0) {
+          code = 1;
+          text = `lifting the flow breaker pause of flow ${flow} FAILED; nothing adopted`;
+        }
+      }
+      if (code === 0) {
+        out('applying the plan with the flow\'s configured adoption options');
+        code = await this.keepOutput(flow, 'apply', ['adopt-apply', '--config', file, '--plan', plan], out);
+        if (code !== 0) text = `adoption of flow ${flow} FAILED (read the output above)`;
+      }
+    } catch (error) {
+      code = 1;
+      text = `adoption of flow ${flow} FAILED (${scrub(error)})`;
+    }
+    if (was) {
+      out(`starting flow ${flow} again`);
+      if (!await this.startAndWait(flow, out)) {
+        throw new ActionFailure(4, `${text}; flow ${flow} did NOT start again (or no cycle completed): start it on its page`);
+      }
+      text = `${text}; flow ${flow} running again, first cycle complete`;
+    }
+    if (code !== 0) throw new ActionFailure(code, text);
+    return text;
   }
 
   private unregister(flow: string, out: Out): void {

@@ -11,7 +11,7 @@ import test, { type TestContext } from 'node:test';
 import { adoptionSuspension, archivedSuspension } from '../../sync/gate.ts';
 import { Store } from '../../sync/store.ts';
 import type { FlowDetail, Job, JobAccepted, JobsResponse, PauseAllResponse, PauseResponse } from '../server/api-types.ts';
-import { ADOPTION_SUSPENSION, ARCHIVED_SUSPENSION } from '../server/flows.ts';
+import { ADOPTION_SUSPENSION, ARCHIVED_SUSPENSION, suspensionReactivation, suspensionReason } from '../server/flows.ts';
 import { createHandler, type UiOptions } from '../server/http.ts';
 import { JobStore, socketTransport, type ActionRequest, type ActionTransport } from '../server/jobs.ts';
 import { seedFixture, TEST_ORIGIN } from './seed.ts';
@@ -229,6 +229,21 @@ test('Job store keeps the last 100 jobs and drops output beyond 2000 lines', asy
   assert.equal(last.logs.at(-1), '… further output dropped');
 });
 
+test('suspensionReactivation: the adoption note only for the adoption suspension or an adoption hold; archived pairs their own', () => {
+  const adoption = suspensionReactivation(ADOPTION_SUSPENSION, false);
+  assert.equal(adoption.reactivable, false);
+  assert.match(adoption.reactivateNote!, /^Adoption not complete/);
+  assert.match(suspensionReactivation(null, true).reactivateNote!, /^Adoption not complete/);
+  assert.match(suspensionReactivation(ARCHIVED_SUSPENSION, true).reactivateNote!, /^Adoption not complete/, 'an adoption hold wins');
+  const archived = suspensionReactivation(ARCHIVED_SUSPENSION, false);
+  assert.equal(archived.reactivable, false);
+  assert.equal(archived.reactivateNote, 'To sync it again, reopen the card and use Complete adoption on this page; reactivate does not release it');
+  assert.equal(suspensionReason(ARCHIVED_SUSPENSION), 'Card archived when the board was taken over: nothing is synced for it');
+  assert.deepEqual(suspensionReactivation('Card deleted in Trello', false), {reactivable: true, reactivateNote: null});
+  assert.deepEqual(suspensionReactivation(null, false), {reactivable: true, reactivateNote: null});
+  assert.equal(suspensionReason('Card deleted in Trello'), 'Card deleted in Trello');
+});
+
 test('Reactivate: only reactivable pairs of the flow; incomplete adoptions and archived suspensions are refused', async t => {
   assert.deepEqual([ADOPTION_SUSPENSION, ARCHIVED_SUSPENSION], [adoptionSuspension, archivedSuspension], 'The UI copies match gate.ts');
   const {post, get, fake, seeded} = await start(t);
@@ -244,6 +259,8 @@ test('Reactivate: only reactivable pairs of the flow; incomplete adoptions and a
   const suspended = Object.fromEntries(detail.suspendedPairs.map(p => [p.pairId, p.reactivable]));
   assert.deepEqual(suspended, {3: true, [adopted.id]: false, [archived.id]: false});
   assert.match(detail.suspendedPairs.find(p => p.pairId === adopted.id)!.reactivateNote!, /adopt-apply/);
+  const archivedRow = detail.suspendedPairs.find(p => p.pairId === archived.id)!;
+  assert.doesNotMatch(`${archivedRow.reason} ${archivedRow.reactivateNote}`, /adopt-apply|Adoption not complete/);
   assert.deepEqual(detail.heldFields.map(h => [h.pairId, h.reactivable]), [[2, true]]);
   assert.deepEqual(detail.recordHolds.map(h => [h.recordId, h.field, h.pairId, h.reactivable]).sort(),
     [['bbbbbbbbbbbbbbbbbbbbbbb9', 'create', null, false], ['eeeeeeeeeeeeeeeeeeeeeee3', 'adoption', held.id, false]]);
@@ -330,4 +347,22 @@ test('Socket transport: one JSON request line, then NDJSON progress until the he
   await until(() => missing.status !== 'running');
   assert.equal(missing.status, 'failed');
   assert.equal(missing.error, 'The action helper is not available (jt-sync-ui-action.socket not running)');
+});
+
+test('Identity: GET /api/v1/me reports operator and validates proxy sign-out URLs only in proxy mode', async t => {
+  const proxy = await start(t, {auth: {mode: 'proxy'}});
+  const signOut = '/oauth2/sign_out?rd=https%3A%2F%2Flogin.example.org%2Flogout';
+  assert.deepEqual((await proxy.call('GET', '/api/v1/me', undefined, {'x-remote-user': 'alice@example.org', 'x-sign-out-url': signOut})).json,
+    {operator: 'alice@example.org', signOutUrl: signOut});
+  assert.deepEqual((await proxy.call('GET', '/api/v1/me', undefined, {'x-remote-user': 'alice'})).json, {operator: 'alice', signOutUrl: null});
+  for (const bad of ['https://evil.example/oauth2/sign_out', '//evil.example/oauth2/sign_out', '/oauth2/sign_out?rd=javascript:alert(1)', '/flows/new', '/oauth2/sign_out"onclick']) {
+    assert.equal((await proxy.call('GET', '/api/v1/me', undefined, {'x-remote-user': 'alice', 'x-sign-out-url': bad})).json.signOutUrl, null, bad);
+  }
+  // Missing operator header in proxy mode is rejected with 401.
+  assert.equal((await proxy.call('GET', '/api/v1/me', undefined, {})).status, 401);
+
+  // Without proxy mode, X-Sign-Out-Url is never trusted.
+  const none = await start(t);
+  assert.deepEqual((await none.call('GET', '/api/v1/me', undefined, {'x-remote-user': 'alice', 'x-sign-out-url': signOut})).json,
+    {operator: 'alice', signOutUrl: null});
 });

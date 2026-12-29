@@ -83,7 +83,10 @@ In **Confirm & Go Live**, tick **I have switched off any previous sync tool (e.g
 
 The footer replacement is paced. Every write goes through the same write gate and request budget as normal operation, in batches of at most 40 per cycle, and backs off when Jira or Trello ask for it. A large board takes a few minutes. You can watch the progress line by line.
 
-If something interrupts the run, such as a rate limit, a network error or a restart, nothing is lost. Pairs that are not finished stay suspended, with the reason shown, and the flow stays stopped. Activate again and JT Sync continues where it stopped; pairs that are already adopted are recognised and skipped.
+If a run stops partway through (rate limit, network error, restart) or the 40-write first-cycle release budget defers some pairs to a second run, nothing is lost. Unfinished pairs stay suspended with the reason shown, and pairs already adopted are recognised and skipped on the next run:
+
+- **If the first go-live stopped before the flow started:** use **Try again** in the wizard, or open the flow page, run **Complete adoption**, and then **Start flow** (Complete adoption leaves a stopped flow stopped).
+- **If the flow is already running with deferred pairs or reopened archived cards:** open the flow page and use **Complete adoption** (it stops the flow briefly, lifts a flow-breaker pause if set, finishes the remaining pairs, and restarts the flow).
 
 ### After go-live
 

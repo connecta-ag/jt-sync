@@ -153,7 +153,7 @@ export function Overview() {
   return (
     <div className="space-y-6">
       <PageHeader title="Sync flows"
-        subtitle={<>{flows.length === 0 ? 'No flows yet' : attention ? `${attention} of ${flows.length} need attention` : `All ${flows.length} flows without attention items`} · refreshes every 15 s</>}
+        subtitle={<>{flows.length === 0 ? 'No flows yet' : attention ? `${attention} of ${flows.length} need attention` : `All ${flows.length} flows healthy`} · refreshes every 15 s</>}
         actions={<>{flows.length > 0 && pause.button}{!firstFlow && <ButtonLink variant={setupOpen ? 'secondary' : 'primary'} to="/flows/new" icon={Plus}>Add Flow</ButtonLink>}</>} />
       {pause.banner}
       {isError && <Notice tone="red">Latest refresh failed: {error.message}. Showing the last good data.</Notice>}

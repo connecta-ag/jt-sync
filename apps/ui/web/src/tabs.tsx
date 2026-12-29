@@ -18,10 +18,11 @@ const PairLinks = ({ issueKey, jiraUrl, trelloUrl, pairId }: { issueKey: string 
 );
 
 // ---- Issues & Holds -----------------------------------------------------------------------------
-export function IssuesTab({ detail: d, now, actionsBusy, onReactivate }: { detail: FlowDetail; now: number; actionsBusy: boolean; onReactivate: (pairId: number) => void }) {
+/** suspendedAction: shown in the header of Suspended pairs (Complete adoption for reopened archived cards). */
+export function IssuesTab({ detail: d, now, actionsBusy, onReactivate, suspendedAction }: { detail: FlowDetail; now: number; actionsBusy: boolean; onReactivate: (pairId: number) => void; suspendedAction?: ReactNode }) {
   const action = (row: { pairId: number | null; reactivable: boolean; reactivateNote: string | null }) =>
     <td className="text-right whitespace-nowrap">{row.pairId !== null && <ReactivateButton reactivable={row.reactivable} note={row.reactivateNote} disabled={actionsBusy} onClick={() => onReactivate(row.pairId!)} />}</td>;
-  const sections: { key: string; title: string; count: number; body: ReactNode }[] = [
+  const sections: { key: string; title: string; count: number; body: ReactNode; description?: string; aside?: ReactNode }[] = [
     { key: 'held', title: 'Held fields', count: d.heldFields.length, body: (
       <Table head={['Pair', 'Field', 'Reason', '']}>{d.heldFields.map(h => (
         <tr key={`${h.pairId}:${h.field}`}><td><PairLinks {...h} /></td><td className={mono}>{h.field}</td><td>{h.reason}</td>{action(h)}</tr>))}</Table>) },
@@ -30,7 +31,7 @@ export function IssuesTab({ detail: d, now, actionsBusy, onReactivate }: { detai
         <tr key={`${h.provider}:${h.recordId}:${h.field}`}>
           <td>{h.issueKey ? <PairLinks {...h} /> : h.trelloUrl ? <ExternalLink href={h.trelloUrl}>Trello {h.recordId.slice(0, 8)}…</ExternalLink> : <span className={mono}>{h.provider} {h.recordId}</span>}</td>
           <td className={mono}>{h.field}</td><td>{h.reason}</td>{action(h)}</tr>))}</Table>) },
-    { key: 'suspended', title: 'Suspended pairs', count: d.suspendedPairs.length, body: (
+    { key: 'suspended', title: 'Suspended pairs', count: d.suspendedPairs.length, description: 'Kept but not synced, usually because the card is archived. Nothing to do unless a pair should sync again.', aside: suspendedAction, body: (
       <Table head={['Pair', 'Reason', 'Since', '']}>{d.suspendedPairs.map(p => (
         <tr key={p.pairId}><td><PairLinks {...p} /></td><td>{p.reason}</td><td className="whitespace-nowrap" title={fmtDateTime(p.time)}>{relative(p.time, now)}</td>{action(p)}</tr>))}</Table>) },
     { key: 'intake-held', title: 'Intake held', count: d.intake.held.length, body: (
@@ -53,7 +54,7 @@ export function IssuesTab({ detail: d, now, actionsBusy, onReactivate }: { detai
     <div className="space-y-5">
       {d.writeLimit.cappedCyclesInARow > 0 && <Notice tone="amber">The write limit of {d.writeLimit.perCycle} per cycle was reached in {d.writeLimit.cappedCyclesInARow} consecutive cycles (the flow pauses itself at 5).</Notice>}
       {shown.length === 0 ? <Card><Empty><CheckCircle2 aria-hidden className="mx-auto mb-2 size-6 text-emerald-500" strokeWidth={1.75} />No holds, suspended pairs, unmapped items or open intents.</Empty></Card>
-        : shown.map(section => <Card key={section.key}><CardHeader title={section.title} count={section.count} />{section.body}</Card>)}
+        : shown.map(section => <Card key={section.key}><CardHeader title={section.title} count={section.count} description={section.description} aside={section.aside} />{section.body}</Card>)}
     </div>
   );
 }
@@ -76,7 +77,7 @@ export function WritesTab({ flow, now }: { flow: string; now: number }) {
         </div>} />
       {isError && <div className="px-5 py-4"><Notice tone="red">{error.message}</Notice></div>}
       {isPending ? <div className="space-y-2 px-5 py-4">{[0, 1, 2].map(i => <Skeleton key={i} className="h-7 rounded-md" />)}</div>
-        : !data?.writes.length ? <Empty>No writes match.</Empty> : (
+        : !data?.writes.length ? <Empty>{field || outcome || search ? 'No writes match.' : 'No writes yet. Changes on either side appear here as soon as the flow syncs them.'}</Empty> : (
           <div className={cx(isPlaceholderData && 'opacity-60')}>
             <Table head={['Time', 'Issue / pair', 'Provider', 'Field', 'Outcome', 'HTTP']}>
               {data.writes.map(w => (
@@ -189,6 +190,12 @@ export function ConfigTab({ detail }: { detail: FlowDetail }) {
           <dl><Row label="Confirmed">{c.people.confirmed}</Row><Row label="Unconfirmed">{c.people.unconfirmed}</Row></dl>
           {c.people.entries.length > 0 && <p className="flex flex-wrap gap-1.5 border-t border-line-subtle px-5 py-3">
             {c.people.entries.map((p, i) => <Badge key={i} tone={p.confirmed ? 'green' : 'slate'}>{p.displayName}</Badge>)}</p>}
+        </Card>
+        <Card><CardHeader title="Task owner field" aside={<StatusText tone={c.owner ? 'green' : 'slate'}>{c.owner ? 'Leads the Jira assignee' : 'Not used'}</StatusText>} />
+          {c.owner ? <dl>
+            <Row label="Board field"><span className={mono}>{c.owner.trelloFieldId}</span></Row>
+            <Row label="Mapped options">{c.owner.options} {c.owner.options === 1 ? 'option' : 'options'}{c.owner.people.length ? `: ${c.owner.people.join(', ')}` : ''}</Row>
+          </dl> : <Empty>No card field leads the Jira assignee.</Empty>}
         </Card>
         <Card><CardHeader title="Labels" count={c.labels.map.length} />
           <dl><Row label="Create board labels">{yes(c.labels.createMissingBoardLabels)}</Row></dl>

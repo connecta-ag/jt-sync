@@ -9,6 +9,7 @@
 #   {"action":"activate-flow","flow":FLOW,"operator":NAME,"planSha256":HEX,"priorSyncOffConfirmed":BOOL,
 #    "configJson":TEXT,"rule":RULE,"archived":MODE}       (all but planSha256 optional; true required to adopt pairs)
 #   {"action":"cancel-draft"|"remove-flow","flow":FLOW,"operator":NAME}
+#   {"action":"complete-adoption","flow":FLOW,"operator":NAME}
 #   {"action":"set-credentials","flow":"shared"|FLOW,"operator":NAME,"provider":"jira","email":V,"apiToken":V}
 #   {"action":"set-credentials","flow":"shared"|FLOW,"operator":NAME,"provider":"trello","apiKey":V,"apiToken":V}
 #   {"action":"use-shared-credentials","flow":FLOW,"operator":NAME,"providers":["jira","trello"]}
@@ -28,6 +29,10 @@
 #   activate-flow  refused unless the flow is stopped and disabled, the plan's SHA-256 is HEX and its Jira site, board
 #                  and project are the configuration's. Applies the plan when it has pairs, then starts the flow.
 #   cancel-draft   a registered, stopped draft that never ran: removed with its state, adoption files and entry.
+#   complete-adoption  an adopted flow (a pair with adoption evidence, or one waiting in its adoption suspension or
+#                  hold) with its adoption plan. Refused under a global pause, and under a flow pause other than the
+#                  engine's own flow breaker ("Flow breaker: ..."). Stops the flow if running/enabled, lifts a flow
+#                  breaker pause, runs adopt_flow apply with the flow's configured options, and restarts it if it ran.
 #   remove-flow    a stopped, disabled flow: configuration, credentials and entry removed; state and backups stay.
 #   set-credentials  V: one line of 1 to 1024 printable characters without spaces, quotes, #, $, backslash or
 #                  backtick. Installed root:jt-sync-engine 640; running flows restart. For shared, every flow whose
@@ -94,7 +99,7 @@ fields=$(printf '%s' "$payload" | "$NODE" -e '
       "update-config": ["action", "flow", "operator", "configJson"],
       "prepare-dry-run": ["action", "flow", "operator", "label", "credentialSource", "configJson", "rule", "archived"],
       "activate-flow": ["action", "flow", "operator", "planSha256", "priorSyncOffConfirmed", "configJson", "rule", "archived"],
-      "cancel-draft": ["action", "flow", "operator"], "remove-flow": ["action", "flow", "operator"],
+      "cancel-draft": ["action", "flow", "operator"], "remove-flow": ["action", "flow", "operator"], "complete-adoption": ["action", "flow", "operator"],
       "set-credentials": ["action", "flow", "operator", "provider", "email", "apiKey", "apiToken"],
       "use-shared-credentials": ["action", "flow", "operator", "providers"]};
     if (typeof r.action !== "string" || !Object.hasOwn(allowed, r.action)) no("unknown action");
@@ -164,7 +169,7 @@ EOF_FIELDS
 case "$action" in
   prepare-dry-run|cancel-draft) need_flow_name "$flow" ;;
   set-credentials) [ "$flow" = shared ] || need_flow "$flow" ;;
-  start|stop|reactivate|update-config|activate-flow|remove-flow|use-shared-credentials) need_flow "$flow" ;;
+  start|stop|reactivate|update-config|activate-flow|remove-flow|complete-adoption|use-shared-credentials) need_flow "$flow" ;;
   *) finish 2 "refused: unknown action" ;;
 esac
 case "$action" in update-config|prepare-dry-run|activate-flow|cancel-draft|remove-flow|set-credentials|use-shared-credentials)
@@ -399,6 +404,68 @@ activate_flow() {
   finish 0 "flow $flow live: plan ${sha:0:12} applied, first cycle complete"
 }
 
+# ---- Completing an adoption ------------------------------------------------------------------------
+# The flow's state, opened read-only by the service user (root never opens a path in $STATE), as four lines: pairs
+# with adoption evidence, pairs waiting for adoption (cards in the adoption suspension or with an adoption hold),
+# 1 when the global pause is set (else 0), and the reason of the flow's own pause (empty when none). The suspension
+# text is gate.ts adoptionSuspension.
+# shellcheck disable=SC2016
+ADOPTION_JS='
+  const fs = require("node:fs"), [file, flow] = process.argv.slice(1), waitingReason = "Adoption in progress: footers not yet replaced";
+  if (!fs.existsSync(file)) { process.stdout.write("0\n0\n0\n\nend\n"); process.exit(0); }
+  const db = new (require("node:sqlite").DatabaseSync)(file, {readOnly: true});
+  const rows = (sql, ...args) => { try { return db.prepare(sql).all(...args); } catch (e) { if (/no such table/.test(e.message)) return []; throw e; } };
+  const adopted = rows("SELECT count(*) AS n FROM pair_evidence e JOIN pairs p ON p.id=e.pair_id WHERE p.flow=? AND e.established=?", flow, "adopted")[0]?.n ?? 0;
+  const waiting = new Set([...rows("SELECT p.card_id AS id FROM suspended_pairs s JOIN pairs p ON p.id=s.pair_id WHERE p.flow=? AND s.reason=?", flow, waitingReason),
+    ...rows("SELECT record_id AS id FROM held_fields WHERE provider=? AND field=?", "trello", "adoption")].map(r => r.id)).size;
+  const pause = rows("SELECT flow, reason FROM flow_state WHERE paused=1 AND flow IN (?, ?)", "*", flow);
+  const own = pause.find(r => r.flow === flow);
+  db.close();
+  process.stdout.write([Number(adopted) || 0, waiting, pause.some(r => r.flow === "*") ? 1 : 0, own ? String(own.reason ?? "paused").replace(/[\u0000-\u001f\u007f]+/g, " ") : "", "end"].join("\n") + "\n");'
+# Ends the request with CODE and TEXT after starting the flow again when it ran before; 4 when that start failed.
+start_again() {
+  local code=$1 text=$2
+  if [ "$was" = 1 ]; then
+    log "starting flow $flow again"
+    run_logged start_flow "$flow" || finish 4 "$text; flow $flow did NOT start again (or no cycle completed): start it on its page"
+    text="$text; flow $flow running again, first cycle complete"
+  fi
+  finish "$code" "$text"
+}
+was=0
+complete_adoption() {
+  local sha info adopted waiting global reason breaker=0 code=0
+  [ -f "$FLOWS/$flow/config.json" ] || die "flow $flow has no configuration"
+  sha=$(as_user sha256sum -- "$(plan_file)" 2>/dev/null) || die "flow $flow has no adoption plan; it goes live through the onboarding wizard"
+  sha=${sha%% *}
+  info=$(as_user "$NODE" --no-warnings -e "$ADOPTION_JS" "$STATE/$flow.sqlite" "$flow" 2>/dev/null) || die "the state of flow $flow cannot be read"
+  { IFS= read -r adopted; IFS= read -r waiting; IFS= read -r global; IFS= read -r reason; IFS= read -r _; } <<EOF_STATE
+$info
+EOF_STATE
+  [[ "$adopted" =~ ^[0-9]+$ ]] && [[ "$waiting" =~ ^[0-9]+$ ]] && [[ "$global" =~ ^[01]$ ]] || die "the state of flow $flow cannot be read"
+  [ "$adopted" -gt 0 ] || [ "$waiting" -gt 0 ] || die "flow $flow was never adopted (no adopted pair, none waiting); it goes live through the onboarding wizard"
+  [ "$global" = 0 ] || die "the global pause is set; lift it with Resume all first (complete-adoption lifts only the flow breaker's own pause)"
+  if [ -n "$reason" ]; then
+    case "$reason" in
+      "Flow breaker: "*) breaker=1 ;;
+      *) die "flow $flow is paused ($reason); only a flow breaker pause is lifted here: check the cause, resume the flow, then complete the adoption" ;;
+    esac
+  fi
+  log "adoption plan ${sha:0:12}: $adopted pairs adopted, $waiting waiting"
+  if flow_running "$flow" || unit_enabled "jt-sync-engine@$flow.service"; then
+    was=1; log "flow $flow runs: stopping it for the adoption"
+    run_logged stop_flow "$flow" || finish 1 "stop of flow $flow FAILED; nothing adopted"
+  else log "flow $flow is not running; it stays stopped after the adoption"; fi
+  if [ "$breaker" = 1 ]; then
+    log "lifting the flow breaker pause: $reason"
+    run_logged as_flow "$flow" resume --flow "$flow" || start_again 1 "lifting the flow breaker pause of flow $flow FAILED; nothing adopted"
+  fi
+  log "applying the plan with the flow's configured adoption options"
+  run_logged adopt_flow "$flow" apply || code=$?
+  [ "$code" -eq 0 ] || start_again "$code" "adoption of flow $flow FAILED (read the output above)"
+  start_again 0 "adoption of flow $flow completed (plan ${sha:0:12})"
+}
+
 # Writes the registry without the flow when it is listed.
 unregister() {
   local out
@@ -512,6 +579,7 @@ case "$action" in
   activate-flow) activate_flow ;;
   cancel-draft) cancel_draft ;;
   remove-flow) remove_installed_flow ;;
+  complete-adoption) complete_adoption ;;
   update-config) update_config ;;
   start)
     if ! as_user test -e "$STATE/$flow.sqlite" && as_user test -d "$STATE/adoption/$flow"; then

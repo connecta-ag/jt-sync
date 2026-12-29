@@ -7,11 +7,11 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { ConfigValidation, EditableFlowConfig, FieldDiscovery, FlowConfigResponse, Job, JobAccepted, StatusDiscovery, UserDiscovery } from '../server/api-types.ts';
+import type { ConfigValidation, EditableFlowConfig, FieldDiscovery, FlowConfigResponse, FlowDetail, Job, JobAccepted, StatusDiscovery, UserDiscovery } from '../server/api-types.ts';
 import { providerReader, readOnlyFetch } from '../server/discovery.ts';
 import { createHandler, type UiOptions } from '../server/http.ts';
 import { JobStore, type ActionRequest, type ActionTransport } from '../server/jobs.ts';
-import { FAKE_CREDENTIALS, fakeProviders, NEW_COLLEAGUE } from './fake-providers.ts';
+import { FAKE_CREDENTIALS, fakeProviders, NEW_COLLEAGUE, TASK_OWNER_FIELD } from './fake-providers.ts';
 import { seedFixture, TEST_JIRA_SITE, TEST_ORIGIN } from './seed.ts';
 
 const good = {'content-type': 'application/json', origin: TEST_ORIGIN, 'sec-fetch-site': 'same-origin'};
@@ -298,4 +298,55 @@ test('readOnlyFetch refuses every method other than GET and any body; providerRe
   await assert.rejects(reader.trello('//evil.example/1/x'), /Invalid provider route/);
   await assert.rejects(reader.jira('/wiki/rest/api/content'), /Invalid provider route/);
   assert.equal(seen.length, 1);
+  // Jira discovery forces English answers whatever the account's locale: the wizard matches statuses by name.
+  let sent: Headers | undefined;
+  const english = providerReader(FAKE_CREDENTIALS, (async (_url: unknown, init?: RequestInit) => { sent = new Headers(init?.headers); return new Response('[]', {headers: {'content-type': 'application/json'}}); }) as typeof fetch, TEST_JIRA_SITE);
+  await english.jira('/rest/api/3/project/DEMO/statuses');
+  assert.deepEqual([sent?.get('accept-language'), sent?.get('x-force-accept-language')], ['en', 'true']);
+});
+
+test('Task owner field: read, edit, validate and apply; options without a person are not written; refusals point to People', async t => {
+  const {seeded, load, validate, apply, fake, get, configFile} = await start(t);
+  const before = configFile('staging'), stg = await load('staging');
+  assert.equal(stg.config.owner, undefined, 'No owner field installed');
+  const fields = (await get('/api/v1/flows/staging/discovery/fields')).json as FieldDiscovery;
+  assert.deepEqual(fields.trello.find(f => f.name === 'Task owner')?.options.map(o => o.name), ['A. Example', 'B. Example', 'External']);
+  const alice = stg.config.users.find(u => u.confirmed)!;
+  const bobId = '0000000000000000000000e2';
+  const [o1, o2] = TASK_OWNER_FIELD.options.map(o => o.id);
+  const withBob = (c: EditableFlowConfig) => {
+    if (!c.users.some(u => u.trelloMemberId === bobId)) c.users.push({trelloMemberId: bobId, jiraAccountId: '712020:bob', displayName: 'Bob Example', confirmed: true});
+  };
+  const owner = {trelloFieldId: TASK_OWNER_FIELD.id, options: [{optionId: o1!, trelloMemberId: alice.trelloMemberId}, {optionId: o2!, trelloMemberId: bobId}]};
+  const ok = (await validate('staging', edit(stg, c => { withBob(c); c.owner = structuredClone(owner); }))).json as ConfigValidation;
+  assert.deepEqual([ok.valid, ok.changed], [true, true], JSON.stringify(ok.errors));
+  assert.ok(ok.diff.summary.some(line => line.startsWith(`Task owner field: none → field ${TASK_OWNER_FIELD.id}, 2 options mapped (`)), ok.diff.summary.join('\n'));
+  const empty = (await validate('staging', edit(stg, c => { c.owner = {trelloFieldId: TASK_OWNER_FIELD.id, options: []}; }))).json as ConfigValidation;
+  assert.deepEqual([empty.valid, empty.changed], [true, false]);
+  const refusals: [string, (c: EditableFlowConfig) => void, string][] = [
+    ['unconfirmed', c => { withBob(c); c.owner = structuredClone(owner); c.users.find(u => u.trelloMemberId === alice.trelloMemberId)!.confirmed = false; }, 'owner.options.0'],
+    ['twice', c => { c.owner = {trelloFieldId: TASK_OWNER_FIELD.id, options: [{optionId: o1!, trelloMemberId: alice.trelloMemberId}, {optionId: o2!, trelloMemberId: alice.trelloMemberId}]}; }, 'owner'],
+    ['custom field', c => { withBob(c); c.owner = structuredClone(owner); c.customFields = [{...priority, trelloFieldId: TASK_OWNER_FIELD.id, optionMap: undefined}]; }, 'owner']
+  ];
+  for (const [name, change, path] of refusals) {
+    const result = (await validate('staging', edit(stg, change))).json as ConfigValidation;
+    assert.equal(result.valid, false, name);
+    assert.ok(result.errors.some(e => e.path === path && /^Task owner field: /.test(e.message)), `${name}: ${JSON.stringify(result.errors)}`);
+  }
+  assert.equal(configFile('staging'), before, 'Validation writes nothing');
+  const single = {trelloFieldId: TASK_OWNER_FIELD.id, options: [{optionId: o1!, trelloMemberId: alice.trelloMemberId}]};
+  const res = await apply('staging', edit(stg, c => { c.owner = {...structuredClone(single), options: single.options.map(o => ({...o, name: 'display helper'}))} as never; }));
+  assert.equal(res.status, 202, res.text);
+  assert.deepEqual(JSON.parse(fake.calls[0]!.request.configJson!).owner, single);
+  fake.calls[0]!.send({type: 'done', ok: true, exitCode: 0, message: 'ok'}); fake.calls[0]!.close();
+  const file = join(seeded.etcDir, 'flows', 'staging', 'config.json');
+  writeFileSync(file, JSON.stringify({...JSON.parse(readFileSync(file, 'utf8')), owner: single}, null, 2));
+  const installed = await load('staging');
+  assert.deepEqual(installed.config.owner, single);
+  assert.deepEqual(((await get('/api/v1/flows/staging')).json as FlowDetail).config?.owner, {trelloFieldId: TASK_OWNER_FIELD.id, options: 1, people: [alice.displayName]});
+  assert.equal(((await validate('staging', {version: installed.version, config: installed.config})).json as ConfigValidation).changed, false);
+  const removed = (await validate('staging', edit(installed, c => { delete c.owner; }))).json as ConfigValidation;
+  assert.deepEqual([removed.valid, removed.changed], [true, true]);
+  assert.ok(removed.diff.summary.some(line => /^Task owner field: field .*, 1 option mapped .* → none$/.test(line)), removed.diff.summary.join('\n'));
+  assert.ok(!JSON.parse(removed.diff.afterJson).owner);
 });
